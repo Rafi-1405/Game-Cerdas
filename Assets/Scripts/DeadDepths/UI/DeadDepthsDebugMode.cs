@@ -452,10 +452,13 @@ namespace DeadDepths.UI
                 if (c != null && c.IsOpened) openedCrates++;
             }
 
-            var diff = DifficultyController.Instance;
-            var tracker = PlayerPerformanceTracker.Instance;
+            var diff = DifficultyController.Instance ?? FindAnyObjectByType<DifficultyController>();
+            var tracker = PlayerPerformanceTracker.Instance ?? FindAnyObjectByType<PlayerPerformanceTracker>();
+            var gm = GameManager.Instance ?? FindAnyObjectByType<GameManager>();
             float livePerf = tracker != null ? PerformanceEvaluator.EvaluatePerformance(tracker, out _) : 0.5f;
             string tier = diff != null ? diff.CurrentTier.ToString() : "Balanced";
+            int consecDeaths = gm != null ? gm.ConsecutiveDeaths : 0;
+            string debugLockTag = (tracker != null && tracker.CheatOrDebugUsedThisLevel) ? " [LOCKED]" : "";
             var profile = diff != null ? diff.CurrentProfile : null;
             int activeZCount = diff != null ? diff.ActiveLevelZombieCount : wg.TotalZombiesSpawned;
             string ddaProfileLine = profile != null
@@ -464,6 +467,9 @@ namespace DeadDepths.UI
             string ddaSupplyLine = profile != null
                 ? $"Heals={profile.HealingSuppliesCount} | Blockers={profile.BlockingObjectsCount} | Loot={Mathf.RoundToInt(profile.LootQualityFactor * 100f)}%"
                 : "Heals/Blockers: N/A";
+            string ddaSpatialLine = profile != null
+                ? $"GuardRatio={Mathf.RoundToInt(profile.ObjectiveGuardRatio * 100f)}% | MudTarget={profile.MudPatchCount} | Deaths={consecDeaths}"
+                : $"Deaths={consecDeaths}";
 
             string[] lines = new string[]
             {
@@ -475,9 +481,10 @@ namespace DeadDepths.UI
                 $"Blockers: {wg.TotalBlockersSpawned} ({wg.BreakableBlockersSpawned} breakable)",
                 $"Resources (Crates): {openedCrates}/{wg.TotalCratesSpawned} opened",
                 $"Mud Patches: {wg.TotalMudPatchesSpawned} | BFS: {(wg.ConnectivityValid ? "VALID" : "FAIL")}",
-                $"DDA: {tier} | Perf Score: {livePerf:F2}",
+                $"DDA: {tier} | Perf: {livePerf:F2}{debugLockTag}",
                 ddaProfileLine,
-                ddaSupplyLine
+                ddaSupplyLine,
+                ddaSpatialLine
             };
 
             foreach (var line in lines)
@@ -664,7 +671,8 @@ namespace DeadDepths.UI
             var player = DeadDepthsPlayerController.Instance;
             if (wg == null || player == null) return;
 
-            GameManager.Instance?.GrantAllSupplyIntelForDemo();
+            (GameManager.Instance ?? FindAnyObjectByType<GameManager>())?.GrantAllSupplyIntelForDemo();
+            (PlayerPerformanceTracker.Instance ?? FindAnyObjectByType<PlayerPerformanceTracker>())?.MarkCheatOrDebugUsed();
 
             var cc = player.GetComponent<CharacterController>();
             bool prevCC = cc != null && cc.enabled;

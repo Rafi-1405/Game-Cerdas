@@ -91,6 +91,7 @@ namespace DeadDepths.PCG
         public int BreakableBlockersSpawned { get; private set; }
         public int TotalCratesSpawned { get; private set; }
         public int TotalMudPatchesSpawned { get; private set; }
+        public int ObjectiveGuardZombiesSpawned { get; private set; }
         public bool ConnectivityValid { get; private set; }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
@@ -238,6 +239,7 @@ namespace DeadDepths.PCG
             TotalCratesSpawned = 0;
             TotalMudPatchesSpawned = 0;
             TotalZombiesSpawned = 0;
+            ObjectiveGuardZombiesSpawned = 0;
             ConnectivityValid = false;
 
             LastSeed = mapConfig.UseRandomSeed
@@ -271,7 +273,7 @@ namespace DeadDepths.PCG
             List<Vector2Int> crateCells = new List<Vector2Int>();
             CreateAbandonedStructures(w, h, structureDoorways, crateCells);
 
-            CreateMudPatches(w, h, startCell, extractionCell);
+            CreateMudPatches(w, h, startCell, extractionCell, ddaProfile);
 
             if (crateCells.Count < 3)
             {
@@ -302,7 +304,7 @@ namespace DeadDepths.PCG
             }
 
             SpawnPlayerActor(PlayerSpawnPosition);
-            SpawnZombies(levelNumber, w, h, startCell, extractionCell, ddaProfile);
+            SpawnZombies(levelNumber, w, h, startCell, extractionCell, crateCells, ddaProfile);
 
             Debug.Log($"[WorldGenerator] Level {levelNumber} generated | Seed={LastSeed} | Clusters={clusters.Count} | Corridors={corridors.Count} | Trees={TotalTreesSpawned} | Walls={TotalWallsSpawned} | Blockers={TotalBlockersSpawned} | Crates={TotalCratesSpawned} | Zombies={TotalZombiesSpawned} | Connected={ConnectivityValid}");
         }
@@ -702,13 +704,17 @@ namespace DeadDepths.PCG
             }
         }
 
-        private void CreateMudPatches(int w, int h, Vector2Int startCell, Vector2Int extractionCell)
+        private void CreateMudPatches(int w, int h, Vector2Int startCell, Vector2Int extractionCell, DifficultyController.LevelDifficultyProfile ddaProfile)
         {
             GameObject mudGroup = new GameObject("MuddyPatches");
             mudGroup.transform.SetParent(worldRoot, false);
 
+            int targetMud = (ddaProfile != null && ddaProfile.MudPatchCount > 0)
+                ? ddaProfile.MudPatchCount
+                : mapConfig.MudPatchCount;
+
             int placed = 0;
-            for (int attempt = 0; attempt < mapConfig.MudPatchCount * 30 && placed < mapConfig.MudPatchCount; attempt++)
+            for (int attempt = 0; attempt < targetMud * 30 && placed < targetMud; attempt++)
             {
                 if (clusters.Count == 0) break;
                 var cluster = clusters[UnityEngine.Random.Range(0, clusters.Count)];
@@ -723,9 +729,9 @@ namespace DeadDepths.PCG
 
                 int minR = Mathf.Max(1, mapConfig.MudPatchMinRadius);
                 int maxR = Mathf.Max(minR, mapConfig.MudPatchMaxRadius);
-                int radius = attempt < mapConfig.MudPatchCount * 15
+                int radius = attempt < targetMud * 15
                     ? UnityEngine.Random.Range(minR, maxR + 1)
-                    : (attempt < mapConfig.MudPatchCount * 24 ? minR : 1);
+                    : (attempt < targetMud * 24 ? minR : 1);
 
                 if (!CanPlaceMudPatchAt(cx, cy, radius, w, h, startCell, extractionCell))
                 {
@@ -738,13 +744,13 @@ namespace DeadDepths.PCG
             }
 
             // Deterministic fallback if clusters were tightly packed with cabins
-            if (placed < 2)
+            if (placed < targetMud)
             {
-                for (int rCandidate = Mathf.Min(2, Mathf.Max(1, mapConfig.MudPatchMinRadius)); rCandidate >= 1 && placed < 2; rCandidate--)
+                for (int rCandidate = Mathf.Min(2, Mathf.Max(1, mapConfig.MudPatchMinRadius)); rCandidate >= 1 && placed < targetMud; rCandidate--)
                 {
-                    for (int gx = mapConfig.BoundaryTreeThickness + 1; gx < w - mapConfig.BoundaryTreeThickness - 1 && placed < 2; gx += 2)
+                    for (int gx = mapConfig.BoundaryTreeThickness + 1; gx < w - mapConfig.BoundaryTreeThickness - 1 && placed < targetMud; gx += 2)
                     {
-                        for (int gy = mapConfig.BoundaryTreeThickness + 1; gy < h - mapConfig.BoundaryTreeThickness - 1 && placed < 2; gy += 2)
+                        for (int gy = mapConfig.BoundaryTreeThickness + 1; gy < h - mapConfig.BoundaryTreeThickness - 1 && placed < targetMud; gy += 2)
                         {
                             if (grid[gx, gy] != CellType.WalkableGround) continue;
                             if (!CanPlaceMudPatchAt(gx, gy, rCandidate, w, h, startCell, extractionCell)) continue;
@@ -1179,16 +1185,14 @@ namespace DeadDepths.PCG
                 }
                 else
                 {
-                    loot.Add(new CrateLootItem("Bandage", 2, true));
+                    int bandageQty = (ddaProfile.HealingSuppliesCount >= 4) ? 2 : 1;
+                    loot.Add(new CrateLootItem("Bandage", bandageQty, true));
                 }
 
+                // Slot 2: Bonus utility strictly controlled by LootQualityFactor (no Bandage fallback inversion)
                 if (UnityEngine.Random.value < ddaProfile.LootQualityFactor)
                 {
                     loot.Add(new CrateLootItem("Adrenaline", 1));
-                }
-                else
-                {
-                    loot.Add(new CrateLootItem("Bandage", 1, true));
                 }
 
                 crateComp.ConfigureLoot(loot);
@@ -1488,7 +1492,7 @@ namespace DeadDepths.PCG
             }
         }
 
-        private void SpawnZombies(int levelNumber, int w, int h, Vector2Int startCell, Vector2Int extractionCell, DifficultyController.LevelDifficultyProfile ddaProfile)
+        private void SpawnZombies(int levelNumber, int w, int h, Vector2Int startCell, Vector2Int extractionCell, List<Vector2Int> crateCells, DifficultyController.LevelDifficultyProfile ddaProfile)
         {
             GameObject hordeGroup = new GameObject("ZombieHorde");
             hordeGroup.transform.SetParent(worldRoot, false);
@@ -1502,10 +1506,19 @@ namespace DeadDepths.PCG
             else
             {
                 int lvl = Mathf.Max(1, levelNumber);
-                int total = lvl == 1 ? 4 : Mathf.Clamp(4 + (lvl - 1), 3, 26);
+                int baseZ = 4 + (lvl - 1);
+                float mult = ddaProfile != null && ddaProfile.ZombieCountMultiplier > 0f ? ddaProfile.ZombieCountMultiplier : 1.0f;
+                int total = Mathf.Clamp(Mathf.RoundToInt(baseZ * mult), 3, 26);
                 spitters = Mathf.RoundToInt(total * ddaProfile.SpitterProportion);
                 chargers = Mathf.RoundToInt(total * ddaProfile.ChargerProportion);
-                walkers = Mathf.Max(1, total - spitters - chargers);
+                walkers = total - spitters - chargers;
+                while (walkers < 1)
+                {
+                    walkers++;
+                    if (spitters >= chargers && spitters > 0) spitters--;
+                    else if (chargers > 0) chargers--;
+                    else break;
+                }
             }
 
             int totalDesired = walkers + spitters + chargers;
@@ -1515,25 +1528,95 @@ namespace DeadDepths.PCG
                 validCells = CollectValidZombieCells(w, h, startCell, extractionCell, 8f);
             }
 
-            for (int i = validCells.Count - 1; i > 0; i--)
+            List<Vector2Int> objectiveGuardCells = new List<Vector2Int>();
+            List<Vector2Int> roamingCells = new List<Vector2Int>();
+            Vector3 evacWorld = CellToWorld(extractionCell.x, extractionCell.y);
+
+            for (int i = 0; i < validCells.Count; i++)
             {
-                int j = UnityEngine.Random.Range(0, i + 1);
-                Vector2Int tmp = validCells[i];
-                validCells[i] = validCells[j];
-                validCells[j] = tmp;
+                Vector2Int cell = validCells[i];
+                if (IsObjectiveGuardCell(cell, evacWorld, crateCells))
+                    objectiveGuardCells.Add(cell);
+                else
+                    roamingCells.Add(cell);
+            }
+
+            ShuffleCellList(objectiveGuardCells);
+            ShuffleCellList(roamingCells);
+
+            float guardRatio = ddaProfile != null ? Mathf.Clamp01(ddaProfile.ObjectiveGuardRatio) : 0.35f;
+            int guardDesired = Mathf.Clamp(Mathf.RoundToInt(totalDesired * guardRatio), 0, totalDesired);
+
+            List<Vector2Int> orderedCells = new List<Vector2Int>(totalDesired);
+            int guardCursor = 0;
+            int roamCursor = 0;
+
+            while (orderedCells.Count < guardDesired && guardCursor < objectiveGuardCells.Count)
+            {
+                orderedCells.Add(objectiveGuardCells[guardCursor++]);
+            }
+            ObjectiveGuardZombiesSpawned = orderedCells.Count;
+
+            while (orderedCells.Count < totalDesired && roamCursor < roamingCells.Count)
+            {
+                orderedCells.Add(roamingCells[roamCursor++]);
+            }
+            while (orderedCells.Count < totalDesired && guardCursor < objectiveGuardCells.Count)
+            {
+                orderedCells.Add(objectiveGuardCells[guardCursor++]);
+                ObjectiveGuardZombiesSpawned++;
+            }
+            if (orderedCells.Count == 0)
+            {
+                orderedCells.AddRange(validCells);
             }
 
             int cursor = 0;
-            cursor = SpawnArchetypeGroup(hordeGroup.transform, ZombieArchetype.Walker, walkers, validCells, cursor);
-            cursor = SpawnArchetypeGroup(hordeGroup.transform, ZombieArchetype.Spitter, spitters, validCells, cursor);
-            SpawnArchetypeGroup(hordeGroup.transform, ZombieArchetype.Charger, chargers, validCells, cursor);
+            // Prioritize Spitters & Chargers for objective guard slots, then Walkers
+            cursor = SpawnArchetypeGroup(hordeGroup.transform, ZombieArchetype.Spitter, spitters, orderedCells, cursor);
+            cursor = SpawnArchetypeGroup(hordeGroup.transform, ZombieArchetype.Charger, chargers, orderedCells, cursor);
+            SpawnArchetypeGroup(hordeGroup.transform, ZombieArchetype.Walker, walkers, orderedCells, cursor);
 
-            if (PlayerPerformanceTracker.Instance != null)
+            var perf = PlayerPerformanceTracker.Instance ?? FindAnyObjectByType<PlayerPerformanceTracker>();
+            if (perf != null)
             {
-                var player = DeadDepthsPlayerController.Instance;
+                var player = DeadDepthsPlayerController.Instance ?? FindAnyObjectByType<DeadDepthsPlayerController>();
                 float hp = player != null ? player.CurrentHealth : 100f;
                 float maxHp = player != null ? player.MaxHealth : 100f;
-                PlayerPerformanceTracker.Instance.StartNewLevel(hp, maxHp, TotalZombiesSpawned);
+                perf.StartNewLevel(hp, maxHp, TotalZombiesSpawned, levelNumber);
+                if (player != null && player.IsGodMode)
+                {
+                    perf.MarkCheatOrDebugUsed();
+                }
+            }
+        }
+
+        private bool IsObjectiveGuardCell(Vector2Int cell, Vector3 evacWorld, List<Vector2Int> crateCells)
+        {
+            Vector3 worldPos = CellToWorld(cell.x, cell.y);
+            float evacDist = Vector3.Distance(worldPos, evacWorld);
+            if (evacDist >= 5f && evacDist <= 14f) return true;
+
+            if (crateCells != null)
+            {
+                for (int i = 0; i < crateCells.Count; i++)
+                {
+                    Vector3 crateWorld = CellToWorld(crateCells[i].x, crateCells[i].y);
+                    float d = Vector3.Distance(worldPos, crateWorld);
+                    if (d >= 5f && d <= 14f) return true;
+                }
+            }
+            return false;
+        }
+
+        private static void ShuffleCellList(List<Vector2Int> list)
+        {
+            for (int i = list.Count - 1; i > 0; i--)
+            {
+                int j = UnityEngine.Random.Range(0, i + 1);
+                Vector2Int tmp = list[i];
+                list[i] = list[j];
+                list[j] = tmp;
             }
         }
 

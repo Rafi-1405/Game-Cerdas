@@ -25,8 +25,8 @@ namespace DeadDepths.Core
             public const float WeightDamage = 0.20f;
             public const float WeightResources = 0.15f;
 
-            public const float ThresholdStrugglingMax = 0.39f;
-            public const float ThresholdBalancedMax = 0.69f;
+            public const float ThresholdStrugglingExclusive = 0.40f;
+            public const float ThresholdBalancedExclusive = 0.70f;
         }
         #endregion
 
@@ -42,24 +42,30 @@ namespace DeadDepths.Core
             }
 
             var cfg = tracker.TrackerConfig;
+            int lvl = Mathf.Max(1, tracker.ActiveLevelNumber);
+            float targetTime = cfg.BaseTargetCompletionTime + lvl * cfg.TargetTimePerSector;
+            float dmgThreshold = cfg.BaseDamageThreshold + lvl * cfg.DamageThresholdPerSector;
 
-            // Health remaining score (30%)
+            // Unassisted health retention (30%): healing does NOT artificially inflate performance score
+            float unassistedHp = Mathf.Clamp(tracker.CurrentHealth - tracker.TotalHpHealed, 0f, tracker.MaxHealth);
             float healthScore = tracker.MaxHealth > 0f
-                ? Mathf.Clamp01(tracker.CurrentHealth / tracker.MaxHealth)
+                ? Mathf.Clamp01(unassistedHp / tracker.MaxHealth)
                 : 0.5f;
 
-            // Kill efficiency score (20%)
+            // Combat / Stealth efficiency (20%): 0 zombies encountered = clean stealth (1.0)
             float killScore = tracker.ZombiesEncountered > 0
                 ? Mathf.Clamp01((float)tracker.ZombiesKilled / tracker.ZombiesEncountered)
                 : 1.0f;
 
             // Time efficiency score (15%)
             float actualTime = Mathf.Max(1f, tracker.ElapsedLevelTime);
-            float timeScore = Mathf.Clamp01(cfg.TargetCompletionTime / actualTime);
+            float timeScore = targetTime > 0f
+                ? Mathf.Clamp01(targetTime / actualTime)
+                : 1.0f;
 
             // Damage avoidance score (20%)
-            float damageScore = cfg.DamageThreshold > 0f
-                ? Mathf.Clamp01(1f - (tracker.DamageReceived / cfg.DamageThreshold))
+            float damageScore = dmgThreshold > 0f
+                ? Mathf.Clamp01(1f - (tracker.DamageReceived / dmgThreshold))
                 : 1.0f;
 
             // Resource efficiency score (15%)
@@ -75,20 +81,7 @@ namespace DeadDepths.Core
                 (Config.WeightResources * resourceScore);
 
             performanceScore = Mathf.Clamp01(performanceScore);
-
-            if (performanceScore <= Config.ThresholdStrugglingMax)
-            {
-                classification = DifficultyTier.Struggling;
-            }
-            else if (performanceScore <= Config.ThresholdBalancedMax)
-            {
-                classification = DifficultyTier.Balanced;
-            }
-            else
-            {
-                classification = DifficultyTier.PerformingWell;
-            }
-
+            classification = ClassifyScore(performanceScore);
             return performanceScore;
         }
 
@@ -105,21 +98,21 @@ namespace DeadDepths.Core
                 (Config.WeightResources * Mathf.Clamp01(resourceScore));
 
             performanceScore = Mathf.Clamp01(performanceScore);
-
-            if (performanceScore <= Config.ThresholdStrugglingMax)
-            {
-                classification = DifficultyTier.Struggling;
-            }
-            else if (performanceScore <= Config.ThresholdBalancedMax)
-            {
-                classification = DifficultyTier.Balanced;
-            }
-            else
-            {
-                classification = DifficultyTier.PerformingWell;
-            }
-
+            classification = ClassifyScore(performanceScore);
             return performanceScore;
+        }
+
+        public static DifficultyTier ClassifyScore(float performanceScore)
+        {
+            if (performanceScore < Config.ThresholdStrugglingExclusive)
+            {
+                return DifficultyTier.Struggling;
+            }
+            if (performanceScore < Config.ThresholdBalancedExclusive)
+            {
+                return DifficultyTier.Balanced;
+            }
+            return DifficultyTier.PerformingWell;
         }
     }
 }

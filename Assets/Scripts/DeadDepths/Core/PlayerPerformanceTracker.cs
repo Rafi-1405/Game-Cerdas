@@ -13,14 +13,20 @@ namespace DeadDepths.Core
         [Serializable]
         public class Config
         {
-            [Tooltip("Target time to complete a level in seconds.")]
-            public float TargetCompletionTime = 180f;
+            [Tooltip("Base target time to complete Sector 1 before per-sector scaling (seconds).")]
+            public float BaseTargetCompletionTime = 75f;
 
-            [Tooltip("Expected damage threshold for normalization.")]
-            public float DamageThreshold = 100f;
+            [Tooltip("Additional target time allowance per sector (seconds).")]
+            public float TargetTimePerSector = 15f;
 
-            [Tooltip("Budget of consumed resources for normalization.")]
-            public float ResourceBudget = 5f;
+            [Tooltip("Base expected damage threshold before per-sector scaling.")]
+            public float BaseDamageThreshold = 80f;
+
+            [Tooltip("Additional damage threshold allowance per sector.")]
+            public float DamageThresholdPerSector = 10f;
+
+            [Tooltip("Budget of consumed healing resources for normalization.")]
+            public float ResourceBudget = 3.0f;
         }
         #endregion
 
@@ -33,12 +39,16 @@ namespace DeadDepths.Core
         public float CurrentHealth { get; private set; } = 100f;
         public float MaxHealth { get; private set; } = 100f;
 
+        public int TotalZombiesSpawnedInLevel { get; private set; } = 0;
         public int ZombiesEncountered { get; private set; } = 0;
         public int ZombiesKilled { get; private set; } = 0;
 
         public float DamageReceived { get; private set; } = 0f;
+        public float TotalHpHealed { get; private set; } = 0f;
         public float ResourcesConsumed { get; private set; } = 0f;
         public float LevelStartTime { get; private set; } = 0f;
+        public int ActiveLevelNumber { get; private set; } = 1;
+        public bool CheatOrDebugUsedThisLevel { get; private set; } = false;
 
         private float activeElapsedTime = 0f;
         private bool isTimePaused = false;
@@ -54,6 +64,7 @@ namespace DeadDepths.Core
 
         private void Awake()
         {
+            ApplyFallbackDefaults();
             if (Instance == null)
             {
                 Instance = this;
@@ -62,6 +73,21 @@ namespace DeadDepths.Core
             {
                 Destroy(gameObject);
             }
+        }
+
+        private void OnValidate()
+        {
+            ApplyFallbackDefaults();
+        }
+
+        private void ApplyFallbackDefaults()
+        {
+            if (trackerConfig == null) trackerConfig = new Config();
+            if (trackerConfig.BaseTargetCompletionTime <= 0f) trackerConfig.BaseTargetCompletionTime = 75f;
+            if (trackerConfig.TargetTimePerSector < 0f) trackerConfig.TargetTimePerSector = 15f;
+            if (trackerConfig.BaseDamageThreshold <= 0f) trackerConfig.BaseDamageThreshold = 80f;
+            if (trackerConfig.DamageThresholdPerSector < 0f) trackerConfig.DamageThresholdPerSector = 10f;
+            if (trackerConfig.ResourceBudget <= 0f) trackerConfig.ResourceBudget = 3.0f;
         }
 
         private void OnDestroy()
@@ -96,15 +122,20 @@ namespace DeadDepths.Core
         /// <summary>
         /// Resets all tracking metrics for a new level.
         /// </summary>
-        public void StartNewLevel(float playerHealth, float playerMaxHealth, int totalZombiesSpawned)
+        public void StartNewLevel(float playerHealth, float playerMaxHealth, int totalZombiesSpawned, int levelNumber = 1)
         {
+            ApplyFallbackDefaults();
             StartingHealth = playerHealth;
             CurrentHealth = playerHealth;
             MaxHealth = Mathf.Max(1f, playerMaxHealth);
-            ZombiesEncountered = totalZombiesSpawned;
+            TotalZombiesSpawnedInLevel = Mathf.Max(0, totalZombiesSpawned);
+            ZombiesEncountered = 0;
             ZombiesKilled = 0;
             DamageReceived = 0f;
+            TotalHpHealed = 0f;
             ResourcesConsumed = 0f;
+            CheatOrDebugUsedThisLevel = false;
+            ActiveLevelNumber = Mathf.Max(1, levelNumber);
             LevelStartTime = Time.time;
             activeElapsedTime = 0f;
             isTimePaused = GameManager.Instance != null && GameManager.Instance.IsInMainMenu;
@@ -121,6 +152,11 @@ namespace DeadDepths.Core
             DamageReceived += Mathf.Max(0f, amount);
         }
 
+        public void RecordHeal(float actualHealAmount)
+        {
+            TotalHpHealed += Mathf.Max(0f, actualHealAmount);
+        }
+
         public void RecordZombieKill()
         {
             ZombiesKilled++;
@@ -128,12 +164,17 @@ namespace DeadDepths.Core
 
         public void RecordResourceConsumed(float amount = 1f)
         {
-            ResourcesConsumed += amount;
+            ResourcesConsumed += Mathf.Max(0f, amount);
         }
 
         public void RegisterEncounteredZombie()
         {
             ZombiesEncountered++;
+        }
+
+        public void MarkCheatOrDebugUsed()
+        {
+            CheatOrDebugUsedThisLevel = true;
         }
     }
 }

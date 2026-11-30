@@ -83,6 +83,8 @@ namespace DeadDepths.Core
         public float LastLevelClearTime { get; private set; } = 0f;
         public float LastEvaluatedPerfScore { get; private set; } = 0.5f;
         public DifficultyTier LastEvaluatedTier { get; private set; } = DifficultyTier.Balanced;
+        public int ConsecutiveDeaths { get; private set; } = 0;
+        private bool lastRunEndedInDeath = false;
 
         // High Score & Best Sector (PlayerPrefs)
         public int HighScore { get; private set; } = 0;
@@ -284,6 +286,8 @@ namespace DeadDepths.Core
             LastLevelClearTime = 0f;
             SupplyIntelCollected = 0;
             IsNewHighScore = false;
+            ConsecutiveDeaths = 0;
+            lastRunEndedInDeath = false;
             ResetBeltForNewRun();
 
             var compUi = CompletionScreenUI.Instance ?? FindAnyObjectByType<CompletionScreenUI>();
@@ -317,6 +321,12 @@ namespace DeadDepths.Core
             OnBeltUpdated?.Invoke();
         }
 
+        public void RecordPlayerDeath()
+        {
+            ConsecutiveDeaths++;
+            lastRunEndedInDeath = true;
+        }
+
         public void StartPlayFromMainMenu()
         {
             AudioManager.Instance?.PlayCue(SfxCue.UI);
@@ -324,6 +334,8 @@ namespace DeadDepths.Core
             {
                 SettingsModalUI.Instance.Close();
             }
+            ConsecutiveDeaths = 0;
+            lastRunEndedInDeath = false;
             RetryRun();
         }
 
@@ -396,8 +408,8 @@ namespace DeadDepths.Core
             var profile = diffController != null ? diffController.CurrentProfile : new DifficultyController.LevelDifficultyProfile();
             DifficultyTier activeTier = diffController != null ? diffController.CurrentTier : DifficultyTier.Balanced;
 
-            // Apply dynamic initial supply scaling for each sector passed (Sector 2+)
-            if (CurrentLevel > 1)
+            // Apply dynamic initial supply scaling for Sector 2+ or Sector 1 when Struggling
+            if (CurrentLevel > 1 || activeTier == DifficultyTier.Struggling)
             {
                 ApplySectorInitialSupplies(CurrentLevel, activeTier);
             }
@@ -437,9 +449,19 @@ namespace DeadDepths.Core
             Time.timeScale = 1f;
 
             if (diffController == null) diffController = DifficultyController.Instance ?? FindAnyObjectByType<DifficultyController>();
+            DifficultyTier targetTier = DifficultyTier.Balanced;
+            if (lastRunEndedInDeath)
+            {
+                DifficultyTier prevTier = diffController != null ? diffController.CurrentTier : DifficultyTier.Balanced;
+                targetTier = prevTier == DifficultyTier.PerformingWell
+                    ? DifficultyTier.Balanced
+                    : DifficultyTier.Struggling;
+            }
+            lastRunEndedInDeath = false;
+
             if (diffController != null)
             {
-                diffController.UpdateProfile(DifficultyTier.Balanced);
+                diffController.UpdateProfile(targetTier);
             }
 
             OnScoreChanged?.Invoke(TotalScore);
@@ -458,7 +480,7 @@ namespace DeadDepths.Core
 
         /// <summary>
         /// Calculates the minimum initial Quick-Use Belt supplies for a sector based on
-        /// sectors passed and the current DDA difficulty tier.
+        /// sectors passed and the current DDA difficulty tier, capped to prevent runaway belt inflation.
         /// </summary>
         public void CalculateInitialSuppliesForSector(int levelNumber, DifficultyTier tier, out int bandages, out int medkits, out int adrenaline)
         {
@@ -466,28 +488,27 @@ namespace DeadDepths.Core
             int maxStack = managerConfig.MaxBeltStack;
             int sectorsPassed = Mathf.Max(0, levelNumber - 1);
 
-            if (sectorsPassed == 0)
+            switch (tier)
             {
-                bandages = Mathf.Clamp(managerConfig.BaseInitialBandages, 0, maxStack);
-                medkits = Mathf.Clamp(managerConfig.BaseInitialMedkits, 0, maxStack);
-                adrenaline = Mathf.Clamp(managerConfig.BaseInitialAdrenaline, 0, maxStack);
-                return;
+                case DifficultyTier.Struggling:
+                    bandages = Mathf.Clamp(Mathf.Min(4, 2 + (sectorsPassed / 2)), 0, maxStack);
+                    medkits = Mathf.Clamp(Mathf.Min(3, 1 + (sectorsPassed / 2)), 0, maxStack);
+                    adrenaline = Mathf.Clamp(Mathf.Min(2, (sectorsPassed + 1) / 3), 0, maxStack);
+                    break;
+
+                case DifficultyTier.PerformingWell:
+                    bandages = Mathf.Clamp(Mathf.Min(2, 1 + (sectorsPassed / 3)), 0, maxStack);
+                    medkits = Mathf.Clamp(Mathf.Min(1, sectorsPassed / 2), 0, maxStack);
+                    adrenaline = Mathf.Clamp(Mathf.Min(1, sectorsPassed / 3), 0, maxStack);
+                    break;
+
+                case DifficultyTier.Balanced:
+                default:
+                    bandages = Mathf.Clamp(Mathf.Min(3, 1 + (sectorsPassed / 2)), 0, maxStack);
+                    medkits = Mathf.Clamp(Mathf.Min(2, (sectorsPassed + 1) / 2), 0, maxStack);
+                    adrenaline = Mathf.Clamp(Mathf.Min(2, sectorsPassed / 2), 0, maxStack);
+                    break;
             }
-
-            int ddaBandageBonus = tier == DifficultyTier.Struggling ? managerConfig.StrugglingBonusBandages : 0;
-            int ddaMedkitBonus = tier == DifficultyTier.Struggling ? managerConfig.StrugglingBonusMedkits : 0;
-            int ddaAdrenalineBonus = tier == DifficultyTier.Struggling ? managerConfig.StrugglingBonusAdrenaline : 0;
-
-            int interval = Mathf.Max(1, managerConfig.AdrenalineSectorInterval);
-            int baseBandages = managerConfig.BaseInitialBandages + sectorsPassed * managerConfig.BandagesPerSectorPassed;
-            int baseMedkits = tier == DifficultyTier.PerformingWell
-                ? managerConfig.BaseInitialMedkits + (sectorsPassed / 2) * managerConfig.MedkitsPerSectorPassed
-                : managerConfig.BaseInitialMedkits + sectorsPassed * managerConfig.MedkitsPerSectorPassed;
-            int baseAdrenaline = managerConfig.BaseInitialAdrenaline + ((sectorsPassed + interval - 1) / interval);
-
-            bandages = Mathf.Clamp(baseBandages + ddaBandageBonus, 1, maxStack);
-            medkits = Mathf.Clamp(baseMedkits + ddaMedkitBonus, 0, maxStack);
-            adrenaline = Mathf.Clamp(baseAdrenaline + ddaAdrenalineBonus, 0, maxStack);
         }
 
         private void ApplySectorInitialSupplies(int levelNumber, DifficultyTier tier)
@@ -577,7 +598,7 @@ namespace DeadDepths.Core
                     BandageCount--;
                     beltCooldownRemaining[0] = beltCooldownDuration[0];
                     player.Heal(managerConfig.BandageHeal);
-                    PlayerPerformanceTracker.Instance?.RecordResourceConsumed(0.5f);
+                    (perfTracker ?? PlayerPerformanceTracker.Instance ?? FindAnyObjectByType<PlayerPerformanceTracker>())?.RecordResourceConsumed(0.5f);
                     AudioManager.Instance?.PlayCue(SfxCue.Pickup, player.transform.position);
                     CombatVfxManager.Instance?.PlayHealBurst(player.transform.position);
                     DamagePopupManager.Instance?.ShowHeal(player.transform.position + Vector3.up * 1.9f, Mathf.RoundToInt(managerConfig.BandageHeal));
@@ -589,7 +610,7 @@ namespace DeadDepths.Core
                     MedkitCount--;
                     beltCooldownRemaining[1] = beltCooldownDuration[1];
                     player.Heal(managerConfig.MedkitHeal);
-                    PlayerPerformanceTracker.Instance?.RecordResourceConsumed(1.0f);
+                    (perfTracker ?? PlayerPerformanceTracker.Instance ?? FindAnyObjectByType<PlayerPerformanceTracker>())?.RecordResourceConsumed(1.0f);
                     AudioManager.Instance?.PlayCue(SfxCue.Pickup, player.transform.position);
                     CombatVfxManager.Instance?.PlayHealBurst(player.transform.position);
                     DamagePopupManager.Instance?.ShowHeal(player.transform.position + Vector3.up * 1.9f, Mathf.RoundToInt(managerConfig.MedkitHeal));
@@ -602,7 +623,6 @@ namespace DeadDepths.Core
                     beltCooldownRemaining[2] = beltCooldownDuration[2];
                     AdrenalineBuffRemaining = managerConfig.AdrenalineDuration;
                     player.RestoreStamina(managerConfig.AdrenalineStamina);
-                    PlayerPerformanceTracker.Instance?.RecordResourceConsumed(0.5f);
                     AudioManager.Instance?.PlayCue(SfxCue.Pickup, player.transform.position);
                     CombatVfxManager.Instance?.PlayHealBurst(player.transform.position);
                     DamagePopupManager.Instance?.ShowText(player.transform.position + Vector3.up * 2.0f, "ADRENALINE!", new Color(0.35f, 0.85f, 1f));
@@ -664,6 +684,8 @@ namespace DeadDepths.Core
             if (!IsLevelActive) return;
             IsLevelActive = false;
             IsPaused = false;
+            ConsecutiveDeaths = 0;
+            lastRunEndedInDeath = false;
 
             LevelsCleared++;
             LastLevelBonus = managerConfig.LevelClearBaseBonus * Mathf.Max(1, CurrentLevel);
@@ -677,10 +699,24 @@ namespace DeadDepths.Core
 
             if (perfTracker != null && diffController != null)
             {
+                var activePlayer = DeadDepthsPlayerController.Instance ?? FindAnyObjectByType<DeadDepthsPlayerController>();
+                if (activePlayer != null && activePlayer.IsGodMode)
+                {
+                    perfTracker.MarkCheatOrDebugUsed();
+                }
+
                 LastEvaluatedPerfScore = PerformanceEvaluator.EvaluatePerformance(perfTracker, out DifficultyTier tier);
-                LastEvaluatedTier = tier;
-                diffController.UpdateProfile(tier);
-                Debug.Log($"[GameManager] Level {CurrentLevel} Cleared! Score: {TotalScore}, Perf: {LastEvaluatedPerfScore:F2}, Next Tier: {tier}");
+                if (perfTracker.CheatOrDebugUsedThisLevel)
+                {
+                    LastEvaluatedTier = diffController.CurrentTier;
+                    Debug.Log($"[GameManager] Level {CurrentLevel} Cleared (Debug/GodMode used) — DDA overwrite skipped. Tier kept: {LastEvaluatedTier}");
+                }
+                else
+                {
+                    LastEvaluatedTier = tier;
+                    diffController.UpdateProfile(tier);
+                    Debug.Log($"[GameManager] Level {CurrentLevel} Cleared! Score: {TotalScore}, Perf: {LastEvaluatedPerfScore:F2}, Next Tier: {tier}");
+                }
             }
 
             OnLevelCompleted?.Invoke(CurrentLevel);

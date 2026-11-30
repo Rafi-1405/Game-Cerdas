@@ -90,26 +90,28 @@ Setiap zombie menggunakan arsitektur **Perception $\rightarrow$ Memory $\rightar
 3. **Start & Evacuation Assignment:**
    - Memilih 1 cluster `Start` acak dan menetapkan cluster dengan jarak Euclidean terjauh sebagai cluster `Evacuation`.
 4. **Terrain, Structures & Blockers:**
-   - Menempatkan hingga `6` `MuddyPatch` (radius `2–4` sel) di cluster non-start dengan *Fourier contour* prosedural dan normal mengarah `+Y`.
+   - Menempatkan `ddaProfile.MudPatchCount` `MuddyPatch` (`3` / `5` / `8` sesuai tier DDA, radius `2–4` sel) di cluster non-start dengan *Fourier contour* prosedural dan normal mengarah `+Y`.
    - Menempatkan hingga `4` `AbandonedStructure` (`5–7 × 5–7` sel) dengan pintu menghadap pusat cluster dan berisi `SuppliesCrate` (minimal `3` crate dijamin lewat fallback).
-   - Menempatkan `ddaProfile.BlockingObjectsCount` penghalang (`65%` `Breakable_Barricade`, `35%` `Unbreakable_Pillar`) hanya pada sel yang memiliki $\ge 6$ tetangga terbuka agar koridor dan pintu kabin tidak pernah tersumbat.
+   - Menempatkan `ddaProfile.BlockingObjectsCount` (`20` netral di semua tier) penghalang (`65%` `Breakable_Barricade`, `35%` `Unbreakable_Pillar`) hanya pada sel yang memiliki $\ge 6$ tetangga terbuka agar koridor dan pintu kabin tidak pernah tersumbat.
 5. **BFS Connectivity Validator & Runtime NavMesh:**
    - `WorldValidator.ValidateConnectivity` menjalankan BFS dari `PlayerStart` untuk memastikan `ExtractionZone`, seluruh pintu struktur, dan seluruh `SuppliesCrate` dapat dijangkau tanpa menembus `TreeBoundary`/`StructureWall` (dengan fallback pemotongan koridor langsung jika gagal).
    - `NavMeshRuntimeBaker.BuildNavMesh()` membangun NavMesh pada seluruh `PhysicsColliders`.
 
 ### 4.3 Dynamic Difficulty Adjustment (`PlayerPerformanceTracker.cs`, `PerformanceEvaluator.cs`, `DifficultyController.cs`)
-Setiap kali pemain menyelesaikan sektor via helikopter, skor performa $P \in [0, 1]$ dihitung dengan formula berbobot:
+Setiap kali pemain menyelesaikan sektor via helikopter (tanpa cheat/debug seperti God Mode atau `Warp -> Evac`), skor performa $P \in [0, 1]$ dihitung dengan formula berbobot bebas *healing paradox* dan ramah *stealth*:
 $$P = 0.30\,S_{\text{health}} + 0.20\,S_{\text{kill}} + 0.15\,S_{\text{time}} + 0.20\,S_{\text{damage}} + 0.15\,S_{\text{resource}}$$
-- $S_{\text{health}} = \text{clamp}_{0..1}(\text{CurrentHealth} / \text{MaxHealth})$
-- $S_{\text{kill}} = \text{clamp}_{0..1}(\text{ZombiesKilled} / \text{ZombiesEncountered})$
-- $S_{\text{time}} = \text{clamp}_{0..1}(180\text{s} / \max(1, \text{ElapsedLevelTime}))$
-- $S_{\text{damage}} = \text{clamp}_{0..1}(1 - \text{DamageReceived} / 100)$
-- $S_{\text{resource}} = \text{clamp}_{0..1}(1 - \text{ResourcesConsumed} / 5)$
+- $S_{\text{health}} = \text{clamp}_{0..1}(\text{clamp}(\text{CurrentHealth} - \text{TotalHpHealed}, 0, \text{MaxHealth}) / \text{MaxHealth})$ *(Unassisted Health Retention)*
+- $S_{\text{kill}} = \text{clamp}_{0..1}(\text{ZombiesKilled} / \text{ZombiesEncountered})$ jika `ZombiesEncountered > 0`, atau `1.0` jika stealth murni (`ZombiesEncountered == 0`, didaftarkan tepat 1x per zombie via `RegisterEncounteredZombie()` saat `Chase`/`Attack`/`TakeDamage`)
+- $S_{\text{time}} = \text{clamp}_{0..1}((75 + 15 \cdot \text{Level}) / \max(1, \text{ElapsedLevelTime}))$
+- $S_{\text{damage}} = \text{clamp}_{0..1}(1 - \text{DamageReceived} / (80 + 10 \cdot \text{Level}))$
+- $S_{\text{resource}} = \text{clamp}_{0..1}(1 - \text{ResourcesConsumed} / 3.0)$ *(khusus item heal medis, bukan Adrenaline)*
 
-Klasifikasi tier dan penyesuaian profil sektor berikutnya:
-- **`Struggling` ($P \le 0.39$):** `12` zombie (`80% W / 12% S / 8% C`), `7` suplai heal, `LootQuality = 0.75`, `16` blockers.
-- **`Balanced` ($0.39 < P \le 0.69$):** `18` zombie (`65% W / 20% S / 15% C`), `5` suplai heal, `LootQuality = 0.50`, `24` blockers.
-- **`PerformingWell` ($P > 0.69$):** `26` zombie (`45% W / 30% S / 25% C`), `3` suplai heal, `LootQuality = 0.30`, `32` blockers.
+Klasifikasi tier ($< 0.40$ / $< 0.70$ / $\ge 0.70$) dan penyesuaian profil sektor berikutnya:
+- **`Struggling` ($P < 0.40$, Rank `C`):** `ZombieCountMultiplier = 0.75x` (S1=`3`, S5=`6`; `80% W / 12% S / 8% C`), `HealingSuppliesCount = 4` (ekonomi heal crate monotonik `Str > Bal > PW`), `LootQualityFactor = 0.75`, `BlockingObjectsCount = 20`, `ObjectiveGuardRatio = 0.15`, `MudPatchCount = 3`. Jika pemain mati lalu menekan **Retry**, `Death Decay` menurunkan tier 1 tingkat dan memberi bantuan awal Sektor 1 (`2 Bandage, 1 Medkit`, `3` zombie).
+- **`Balanced` ($0.40 \le P < 0.70$, Rank `B`):** `ZombieCountMultiplier = 1.00x` (S1=`4`, S5=`8`; `65% W / 20% S / 15% C`), `HealingSuppliesCount = 2`, `LootQualityFactor = 0.50`, `BlockingObjectsCount = 20`, `ObjectiveGuardRatio = 0.35`, `MudPatchCount = 5`.
+- **`PerformingWell` ($P \ge 0.70$, Rank `A`/`S`):** `ZombieCountMultiplier = 1.35x` (S1=`5`, S5=`11`; `45% W / 30% S / 25% C`), `HealingSuppliesCount = 1`, `LootQualityFactor = 0.30`, `BlockingObjectsCount = 20`, `ObjectiveGuardRatio = 0.60`, `MudPatchCount = 8`.
+
+Item medis dari `SuppliesCrate` (`Medkit = 50 HP`, `Bandage = 20 HP`) masuk ke **Quick-Belt** secara default, dan hanya memicu *auto-heal* langsung jika HP pemain kritis (`< 50%`) atau slot belt item tersebut sudah penuh.
 
 ### 4.4 Asset Non-Default, URP See-Through & Audio Feedback
 - **Material PBR Yughues:**
@@ -221,9 +223,10 @@ flowchart TB
 | :--- | :--- | :--- |
 | **PCG Grid** | `GridWidth × GridHeight`, `CellSize` | `64 × 64` sel, `2.0m` (`128 × 128m`) |
 | **PCG Clusters** | `MinClusters..MaxClusters`, `Radius` | `4..6` cluster, radius `6..9` sel, `CorridorHalfWidth = 1` |
-| **Environment** | `AbandonedStructureCount`, `MudPatchCount` | `4` kabin (`5–7 × 5–7`), `6` lumpur (`0.70x` speed) |
-| **DDA Weights** | Health / Kills / Time / Damage / Resources | `0.30` / `0.20` / `0.15` / `0.20` / `0.15` |
-| **DDA Tiers** | `Struggling` / `Balanced` / `PerformingWell` | $\le 0.39$ / $0.40..0.69$ / $\ge 0.70$ |
+| **Environment** | `AbandonedStructureCount`, `MudPatchCount` | `4` kabin (`5–7 × 5–7`), `3 / 5 / 8` lumpur (`0.70x` speed, ikut DDA) |
+| **DDA Weights** | Health / Kills / Time / Damage / Resources | `0.30` / `0.20` / `0.15` / `0.20` / `0.15` (Unassisted HP + Encounter-only) |
+| **DDA Tiers** | `Struggling` / `Balanced` / `PerformingWell` | $< 0.40$ (`C`) / $0.40..< 0.70$ (`B`) / $\ge 0.70$ (`A`/`S`) |
+| **DDA Multipliers** | `ZombieCountMultiplier`, `ObjectiveGuardRatio` | `0.75x / 1.00x / 1.35x`, Guard `15% / 35% / 60%` |
 | **Scoring** | Walker / Spitter / Charger / Crate / Clear Bonus | `100` / `150` / `250` / `150` / `500 × Level` |
 
 ### 6.4 Kontrol Pemain

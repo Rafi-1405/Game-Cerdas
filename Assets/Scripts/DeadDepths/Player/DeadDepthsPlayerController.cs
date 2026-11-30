@@ -648,6 +648,13 @@ namespace DeadDepths.Player
                 charController.detectCollisions = !enabled;
             }
 
+            var gm = GameManager.Instance ?? FindAnyObjectByType<GameManager>();
+            if (enabled && gm != null && gm.IsLevelActive)
+            {
+                var tracker = PlayerPerformanceTracker.Instance ?? FindAnyObjectByType<PlayerPerformanceTracker>();
+                tracker?.MarkCheatOrDebugUsed();
+            }
+
             OnGodModeChanged?.Invoke(IsGodMode);
             Debug.Log($"[DeadDepthsPlayer] God Mode {(IsGodMode ? "ENABLED (Speed + Invulnerable + Noclip)" : "DISABLED")}");
         }
@@ -1298,10 +1305,11 @@ namespace DeadDepths.Player
             CurrentHealth = Mathf.Max(0f, CurrentHealth - Mathf.Max(0f, amount));
             OnHealthChanged?.Invoke(CurrentHealth, playerConfig.MaxHealth);
 
-            if (PlayerPerformanceTracker.Instance != null)
+            var tracker = PlayerPerformanceTracker.Instance ?? FindAnyObjectByType<PlayerPerformanceTracker>();
+            if (tracker != null)
             {
-                PlayerPerformanceTracker.Instance.RecordDamageReceived(amount);
-                PlayerPerformanceTracker.Instance.UpdatePlayerHealth(CurrentHealth, playerConfig.MaxHealth);
+                tracker.RecordDamageReceived(amount);
+                tracker.UpdatePlayerHealth(CurrentHealth, playerConfig.MaxHealth);
             }
 
             if (AudioManager.Instance != null)
@@ -1325,11 +1333,18 @@ namespace DeadDepths.Player
         public void Heal(float amount)
         {
             if (IsDead || amount <= 0f) return;
+            float prevHealth = CurrentHealth;
             CurrentHealth = Mathf.Min(playerConfig.MaxHealth, CurrentHealth + amount);
+            float applied = Mathf.Max(0f, CurrentHealth - prevHealth);
             OnHealthChanged?.Invoke(CurrentHealth, playerConfig.MaxHealth);
-            if (PlayerPerformanceTracker.Instance != null)
+            var tracker = PlayerPerformanceTracker.Instance ?? FindAnyObjectByType<PlayerPerformanceTracker>();
+            if (tracker != null)
             {
-                PlayerPerformanceTracker.Instance.UpdatePlayerHealth(CurrentHealth, playerConfig.MaxHealth);
+                if (applied > 0f)
+                {
+                    tracker.RecordHeal(applied);
+                }
+                tracker.UpdatePlayerHealth(CurrentHealth, playerConfig.MaxHealth);
             }
         }
 
@@ -1363,6 +1378,12 @@ namespace DeadDepths.Player
             CancelCrateInteraction();
             var perf = PlayerPerformanceTracker.Instance ?? FindAnyObjectByType<PlayerPerformanceTracker>();
             perf?.SetTimePaused(true);
+
+            var gm = GameManager.Instance ?? FindAnyObjectByType<GameManager>();
+            if (gm != null && gm.IsLevelActive)
+            {
+                gm.RecordPlayerDeath();
+            }
 
             if (animator != null)
             {

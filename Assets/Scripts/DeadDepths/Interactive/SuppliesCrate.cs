@@ -47,10 +47,10 @@ namespace DeadDepths.Interactive
             public Color OutlineColor = new Color(1f, 0.85f, 0.2f, 1f);
 
             [Tooltip("Heal amount granted per Medkit.")]
-            public float MedkitHealAmount = 40f;
+            public float MedkitHealAmount = 50f;
 
             [Tooltip("Heal amount granted per Bandage.")]
-            public float BandageHealAmount = 15f;
+            public float BandageHealAmount = 20f;
         }
         #endregion
 
@@ -97,8 +97,8 @@ namespace DeadDepths.Interactive
             if (crateConfig == null) crateConfig = new Config();
             if (crateConfig.OpenDuration <= 0f) crateConfig.OpenDuration = 2.0f;
             if (crateConfig.InteractionDistance <= 0f) crateConfig.InteractionDistance = 2.4f;
-            if (crateConfig.MedkitHealAmount <= 0f) crateConfig.MedkitHealAmount = 40f;
-            if (crateConfig.BandageHealAmount <= 0f) crateConfig.BandageHealAmount = 15f;
+            if (crateConfig.MedkitHealAmount <= 0f) crateConfig.MedkitHealAmount = 50f;
+            if (crateConfig.BandageHealAmount <= 0f) crateConfig.BandageHealAmount = 20f;
         }
 
         public void SetLootPreviewPrefabs(GameObject medkit, GameObject bandage, GameObject firstAidKit)
@@ -228,8 +228,8 @@ namespace DeadDepths.Interactive
                 ? interactingPlayer.GetComponentInParent<DeadDepthsPlayerController>()
                 : DeadDepthsPlayerController.Instance;
 
-            var gm = GameManager.Instance;
-            var notificationMgr = ItemNotificationManager.Instance;
+            var gm = GameManager.Instance ?? FindAnyObjectByType<GameManager>();
+            var notificationMgr = ItemNotificationManager.Instance ?? FindAnyObjectByType<ItemNotificationManager>();
 
             // Every crate yields 1 Supply Intel toward the 3/3 evacuation requirement
             if (gm != null)
@@ -241,11 +241,17 @@ namespace DeadDepths.Interactive
                 notificationMgr.PostNotification("Supply Intel", 1);
             }
 
-            // Grant items to player: immediate heal when injured (preserves Test #6), plus Quick-Belt items
+            // Grant items to Quick-Belt by default; only auto-heal directly when HP is critical (< 50%) or belt stack is full
             if (lootContents != null && lootContents.Count > 0)
             {
-                bool playerInjured = playerCtrl != null && playerCtrl.CurrentHealth < playerCtrl.MaxHealth - 0.1f;
-                float totalHeal = 0f;
+                float maxHp = playerCtrl != null ? playerCtrl.MaxHealth : 100f;
+                float simulatedHp = playerCtrl != null ? playerCtrl.CurrentHealth : maxHp;
+                int maxStack = gm != null && gm.ManagerConfig != null
+                    ? Mathf.Max(1, gm.ManagerConfig.MaxBeltStack)
+                    : 9;
+
+                float totalAutoHeal = 0f;
+                float healResourceUnits = 0f;
 
                 foreach (var item in lootContents)
                 {
@@ -258,16 +264,37 @@ namespace DeadDepths.Interactive
                     if (item.IsHealing)
                     {
                         bool isMedkit = item.ItemName.IndexOf("Medkit", StringComparison.OrdinalIgnoreCase) >= 0;
-                        if (playerInjured)
+                        BeltItemType beltType = isMedkit ? BeltItemType.Medkit : BeltItemType.Bandage;
+                        float perUnitHeal = isMedkit ? crateConfig.MedkitHealAmount : crateConfig.BandageHealAmount;
+                        float perUnitRes = isMedkit ? 1.0f : 0.5f;
+
+                        bool criticalHp = playerCtrl != null && !playerCtrl.IsDead &&
+                                          simulatedHp < maxHp * 0.5f;
+                        int currentBelt = gm != null ? gm.GetBeltCount(beltType) : maxStack;
+                        bool stackFull = gm == null || currentBelt >= maxStack;
+
+                        if (criticalHp || stackFull)
                         {
-                            float perUnit = isMedkit
-                                ? crateConfig.MedkitHealAmount
-                                : crateConfig.BandageHealAmount;
-                            totalHeal += perUnit * qty;
+                            totalAutoHeal += perUnitHeal * qty;
+                            healResourceUnits += perUnitRes * qty;
+                            simulatedHp = Mathf.Min(maxHp, simulatedHp + perUnitHeal * qty);
                         }
-                        else if (gm != null)
+                        else
                         {
-                            gm.AddBeltItem(isMedkit ? BeltItemType.Medkit : BeltItemType.Bandage, qty);
+                            int spaceLeft = Mathf.Max(0, maxStack - currentBelt);
+                            int toBelt = Mathf.Min(qty, spaceLeft);
+                            int overflow = qty - toBelt;
+
+                            if (toBelt > 0)
+                            {
+                                gm.AddBeltItem(beltType, toBelt);
+                            }
+                            if (overflow > 0 && playerCtrl != null && !playerCtrl.IsDead && simulatedHp < maxHp - 0.1f)
+                            {
+                                totalAutoHeal += perUnitHeal * overflow;
+                                healResourceUnits += perUnitRes * overflow;
+                                simulatedHp = Mathf.Min(maxHp, simulatedHp + perUnitHeal * overflow);
+                            }
                         }
                     }
                     else if (gm != null && item.ItemName.IndexOf("Adrenaline", StringComparison.OrdinalIgnoreCase) >= 0)
@@ -276,33 +303,16 @@ namespace DeadDepths.Interactive
                     }
                 }
 
-                if (totalHeal > 0f && playerInjured)
+                if (totalAutoHeal > 0f && playerCtrl != null && !playerCtrl.IsDead &&
+                    playerCtrl.CurrentHealth < playerCtrl.MaxHealth - 0.1f)
                 {
-                    playerCtrl.Heal(totalHeal);
+                    playerCtrl.Heal(totalAutoHeal);
                     CombatVfxManager.Instance?.PlayHealBurst(playerCtrl.transform.position);
-                    DamagePopupManager.Instance?.ShowHeal(playerCtrl.transform.position + Vector3.up * 1.9f, Mathf.RoundToInt(totalHeal));
-                    if (PlayerPerformanceTracker.Instance != null)
+                    DamagePopupManager.Instance?.ShowHeal(playerCtrl.transform.position + Vector3.up * 1.9f, Mathf.RoundToInt(totalAutoHeal));
+                    var tracker = PlayerPerformanceTracker.Instance ?? FindAnyObjectByType<PlayerPerformanceTracker>();
+                    if (tracker != null && healResourceUnits > 0f)
                     {
-                        PlayerPerformanceTracker.Instance.RecordResourceConsumed(1f);
-                    }
-                    // Also grant a spare belt bandage so injured players still receive a belt item
-                    if (gm != null)
-                    {
-                        gm.AddBeltItem(BeltItemType.Bandage, 1);
-                        if (notificationMgr != null)
-                        {
-                            notificationMgr.PostNotification("Bandage", 1);
-                        }
-                    }
-                }
-
-                // Small chance or alternating crates drop Adrenaline for Quick-Belt slot [3]
-                if (gm != null && (gm.TotalCratesOpened % 2 == 0 || gm.AdrenalineCount == 0))
-                {
-                    gm.AddBeltItem(BeltItemType.Adrenaline, 1);
-                    if (notificationMgr != null)
-                    {
-                        notificationMgr.PostNotification("Adrenaline", 1);
+                        tracker.RecordResourceConsumed(healResourceUnits);
                     }
                 }
             }

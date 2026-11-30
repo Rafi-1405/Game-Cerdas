@@ -175,6 +175,7 @@ namespace DeadDepths.AI
         private float corpseTimer = 0f;
         private float nextPathUpdateTime = 0f;
         private Vector3 lastNavDestination = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
+        private bool hasRegisteredEncounter = false;
 
         private void OnEnable()
         {
@@ -283,6 +284,7 @@ namespace DeadDepths.AI
             chargerPhase = ChargerPhase.None;
             hasPatrolTarget = false;
             corpseTimer = 0f;
+            hasRegisteredEncounter = false;
 
             AttachArchetypeAccessories(arch);
             childRenderers = GetComponentsInChildren<Renderer>();
@@ -1153,7 +1155,19 @@ namespace DeadDepths.AI
             CurrentState = newState;
             stateTimer = 0f;
             nextPathUpdateTime = 0f;
+            if (newState == ZombieState.Chase || newState == ZombieState.Attack)
+            {
+                RegisterEncounterIfNeeded();
+            }
             RecordStateChange(prevState, newState, reason);
+        }
+
+        private void RegisterEncounterIfNeeded()
+        {
+            if (hasRegisteredEncounter) return;
+            hasRegisteredEncounter = true;
+            var tracker = PlayerPerformanceTracker.Instance ?? FindAnyObjectByType<PlayerPerformanceTracker>();
+            tracker?.RegisterEncounteredZombie();
         }
 
         private void RecordStateChange(ZombieState fromState, ZombieState toState, string reason)
@@ -1178,6 +1192,7 @@ namespace DeadDepths.AI
         {
             if (IsDead) return;
 
+            RegisterEncounterIfNeeded();
             CurrentHealth = Mathf.Max(0f, CurrentHealth - Mathf.Max(0f, amount));
 
             if (AudioManager.Instance != null)
@@ -1302,14 +1317,16 @@ namespace DeadDepths.AI
                 AudioManager.Instance.PlayCue(SfxCue.ZombieDeath, transform.position);
             }
 
-            if (PlayerPerformanceTracker.Instance != null)
+            var tracker = PlayerPerformanceTracker.Instance ?? FindAnyObjectByType<PlayerPerformanceTracker>();
+            if (tracker != null)
             {
-                PlayerPerformanceTracker.Instance.RecordZombieKill();
+                tracker.RecordZombieKill();
             }
 
-            if (GameManager.Instance != null)
+            var gm = GameManager.Instance ?? FindAnyObjectByType<GameManager>();
+            if (gm != null)
             {
-                GameManager.Instance.RecordZombieKill(archetype);
+                gm.RecordZombieKill(archetype);
             }
 
             var colliders = GetComponentsInChildren<Collider>();

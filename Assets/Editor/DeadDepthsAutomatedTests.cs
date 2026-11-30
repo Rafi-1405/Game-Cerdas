@@ -134,17 +134,32 @@ namespace DeadDepths.Editor
                 playerCtrl.Heal(25f);
                 Assert(Mathf.Approximately(playerCtrl.CurrentHealth, 85f), "Player Heal restores health accurately (60 -> 85)");
 
-                // SuppliesCrate open & heal verification
-                var testCrate = crates.GetComponentInChildren<SuppliesCrate>();
+                // SuppliesCrate open: Quick-Belt default at >= 50% HP, auto-heal at critical HP (< 50%)
+                var allInitialCrates = crates.GetComponentsInChildren<SuppliesCrate>();
+                var testCrate = allInitialCrates.Length > 0 ? allInitialCrates[0] : null;
                 Assert(testCrate != null, "Found SuppliesCrate to test interaction");
                 if (testCrate != null)
                 {
                     player.transform.position = testCrate.transform.position;
-                    float hpBeforeCrate = playerCtrl.CurrentHealth;
+                    float hpBeforeCrate = playerCtrl.CurrentHealth; // 85f (>= 50%)
+                    int healItemsBefore = gm.BandageCount + gm.MedkitCount;
                     testCrate.StartInteraction(player.transform);
                     testCrate.UpdateInteraction(testCrate.CrateConfig.OpenDuration + 0.1f);
                     Assert(testCrate.IsOpened, "SuppliesCrate transitions to IsOpened after full duration");
-                    Assert(playerCtrl.CurrentHealth > hpBeforeCrate, $"Opening SuppliesCrate heals player ({hpBeforeCrate} -> {playerCtrl.CurrentHealth})");
+                    Assert(Mathf.Approximately(playerCtrl.CurrentHealth, hpBeforeCrate) &&
+                           (gm.BandageCount + gm.MedkitCount) > healItemsBefore,
+                        $"Opening SuppliesCrate at >=50% HP stocks Quick-Belt without forced auto-heal (HP={playerCtrl.CurrentHealth}, Belt={healItemsBefore}->{gm.BandageCount + gm.MedkitCount})");
+                }
+                if (allInitialCrates.Length > 1)
+                {
+                    playerCtrl.TakeDamage(50f); // 85 -> 35 HP (< 50% critical)
+                    var critCrate = allInitialCrates[1];
+                    player.transform.position = critCrate.transform.position;
+                    float hpBeforeCrit = playerCtrl.CurrentHealth;
+                    critCrate.StartInteraction(player.transform);
+                    critCrate.UpdateInteraction(critCrate.CrateConfig.OpenDuration + 0.1f);
+                    Assert(critCrate.IsOpened && playerCtrl.CurrentHealth > hpBeforeCrit,
+                        $"Opening SuppliesCrate at critical HP (<50%) auto-heals player ({hpBeforeCrit} -> {playerCtrl.CurrentHealth})");
                 }
 
                 // God Mode Verification (Invulnerable + Noclip)
@@ -1077,7 +1092,7 @@ namespace DeadDepths.Editor
                     Assert(!gm.IsPaused && !pauseMenuCheck.IsVisible, "RetryRun hides PauseMenuUI cleanly");
                 }
 
-                // Sector zombie scaling: Sector 1 < 5 zombies (4), +1 per next sector
+                // Sector zombie scaling: Sector 1 Balanced < 5 zombies (4), +1 per next sector, and Struggling < Balanced < PerformingWell
                 gm.RetryRun();
                 int zLevel1 = worldGen.TotalZombiesSpawned;
                 Assert(zLevel1 > 0 && zLevel1 < 5, $"Sector 1 spawns fewer than 5 zombies (actual={zLevel1})");
@@ -1087,6 +1102,18 @@ namespace DeadDepths.Editor
                 gm.ProceedToNextLevel();
                 int zLevel3 = worldGen.TotalZombiesSpawned;
                 Assert(zLevel3 == zLevel2 + 1, $"Sector 3 increases zombie count by 1 ({zLevel2} -> {zLevel3})");
+
+                int s2StrZ = diff.GetZombieCountForLevel(2, diff.DdaConfig.Struggling);
+                int s2BalZ = diff.GetZombieCountForLevel(2, diff.DdaConfig.Balanced);
+                int s2PwZ = diff.GetZombieCountForLevel(2, diff.DdaConfig.PerformingWell);
+                Assert(s2StrZ < s2BalZ && s2BalZ < s2PwZ,
+                    $"Sector 2 zombie scaling preserves Struggling < Balanced < PerformingWell ({s2StrZ} < {s2BalZ} < {s2PwZ})");
+
+                int s4StrZ = diff.GetZombieCountForLevel(4, diff.DdaConfig.Struggling);
+                int s4BalZ = diff.GetZombieCountForLevel(4, diff.DdaConfig.Balanced);
+                int s4PwZ = diff.GetZombieCountForLevel(4, diff.DdaConfig.PerformingWell);
+                Assert(s4StrZ < s4BalZ && s4BalZ < s4PwZ,
+                    $"Sector 4 zombie scaling preserves Struggling < Balanced < PerformingWell ({s4StrZ} < {s4BalZ} < {s4PwZ})");
 
                 // Dynamic initial supply scaling per sector passed & DDA tier
                 gm.RetryRun();
@@ -1105,6 +1132,13 @@ namespace DeadDepths.Editor
                 gm.CalculateInitialSuppliesForSector(2, DifficultyTier.PerformingWell, out int pwB, out int pwM, out int pwA);
                 Assert((strB + strM + strA) > (pwB + pwM + pwA),
                     $"DDA grants more initial supplies when Struggling ({strB}/{strM}/{strA}) than PerformingWell ({pwB}/{pwM}/{pwA})");
+
+                gm.CalculateInitialSuppliesForSector(10, DifficultyTier.Struggling, out int s10StrB, out int s10StrM, out int s10StrA);
+                gm.CalculateInitialSuppliesForSector(10, DifficultyTier.Balanced, out int s10BalB, out int s10BalM, out int s10BalA);
+                gm.CalculateInitialSuppliesForSector(10, DifficultyTier.PerformingWell, out int s10PwB, out int s10PwM, out int s10PwA);
+                Assert((s10StrB + s10StrM + s10StrA) > (s10BalB + s10BalM + s10BalA) &&
+                       (s10BalB + s10BalM + s10BalA) > (s10PwB + s10PwM + s10PwA),
+                    $"Sector 10 initial supplies stay differentiated without cap collision (Str={s10StrB}/{s10StrM}/{s10StrA}, Bal={s10BalB}/{s10BalM}/{s10BalA}, PW={s10PwB}/{s10PwM}/{s10PwA})");
 
                 // Tree canopy see-through check: player offset 1.4m sideways behind pine canopy (outside 0.45m trunk collider)
                 gm.RetryRun();
@@ -1470,6 +1504,228 @@ namespace DeadDepths.Editor
                        wgEmissField?.GetValue(worldGen) != null &&
                        wgPartField?.GetValue(worldGen) != null,
                     "Scene components retain non-null URP shader variant template Material references");
+
+                // 28. P0 DDA Correctness Suite
+                var elapsedField = typeof(PlayerPerformanceTracker).GetField("activeElapsedTime", BindingFlags.Instance | BindingFlags.NonPublic);
+
+                // 28a. Anti-Healing Paradox (Panic-Healer -> Struggling, & Bandage before evac never inflates score)
+                tracker.StartNewLevel(100f, 100f, 4, 1);
+                tracker.RecordDamageReceived(180f);
+                tracker.RecordHeal(150f);
+                tracker.RecordResourceConsumed(3.0f);
+                for (int k = 0; k < 4; k++)
+                {
+                    tracker.RegisterEncounteredZombie();
+                    tracker.RecordZombieKill();
+                }
+                tracker.UpdatePlayerHealth(100f, 100f);
+                elapsedField?.SetValue(tracker, 120f);
+                float panicScore = PerformanceEvaluator.EvaluatePerformance(tracker, out DifficultyTier panicTier);
+                Assert(panicTier == DifficultyTier.Struggling && panicScore < 0.40f,
+                    $"Anti-Healing Paradox: Panic-Healer classified as Struggling (score={panicScore:F3}, tier={panicTier})");
+
+                tracker.StartNewLevel(100f, 100f, 4, 1);
+                tracker.RecordDamageReceived(18f);
+                tracker.UpdatePlayerHealth(82f, 100f);
+                elapsedField?.SetValue(tracker, 90f);
+                float preBandageScore = PerformanceEvaluator.EvaluatePerformance(tracker, out _);
+                tracker.RecordHeal(18f);
+                tracker.UpdatePlayerHealth(100f, 100f);
+                tracker.RecordResourceConsumed(0.5f);
+                float postBandageScore = PerformanceEvaluator.EvaluatePerformance(tracker, out _);
+                Assert(postBandageScore <= preBandageScore,
+                    $"Using Bandage before evac never inflates performance score ({preBandageScore:F3} -> {postBandageScore:F3})");
+
+                // 28b. Stealth Fairness & Encounter Tracking (0 encountered = 1.0 killScore; Chase registers exactly once)
+                tracker.StartNewLevel(100f, 100f, 5, 1);
+                elapsedField?.SetValue(tracker, 75f);
+                float stealthScore = PerformanceEvaluator.EvaluatePerformance(tracker, out DifficultyTier stealthTier);
+                Assert(stealthTier == DifficultyTier.PerformingWell && Mathf.Approximately(stealthScore, 1.0f),
+                    $"Stealth Fairness: 0 encountered & 0 dmg achieves PerformingWell 1.00 (actual={stealthScore:F2}, tier={stealthTier})");
+
+                gm.RetryRun();
+                var horde28 = GameObject.Find("ZombieHorde");
+                var z28 = horde28 != null ? horde28.GetComponentInChildren<ZombieController>() : null;
+                Assert(z28 != null, "Found ZombieController to verify encounter registration");
+                if (z28 != null)
+                {
+                    z28.InitializeArchetype(ZombieArchetype.Walker);
+                    int enc0 = tracker.ZombiesEncountered;
+                    z28.TransitionToState(ZombieState.Chase, "TestEncounter");
+                    int enc1 = tracker.ZombiesEncountered;
+                    z28.TransitionToState(ZombieState.Search, "TestLost");
+                    z28.TransitionToState(ZombieState.Chase, "TestReacquire");
+                    int enc2 = tracker.ZombiesEncountered;
+                    Assert(enc1 == enc0 + 1 && enc2 == enc1,
+                        $"Zombie TransitionToState(Chase) registers encounter exactly 1x per zombie ({enc0} -> {enc1} -> {enc2})");
+
+                    z28.InitializeArchetype(ZombieArchetype.Walker);
+                    int encPreDmg = tracker.ZombiesEncountered;
+                    z28.TakeDamage(10f);
+                    int encPostDmg = tracker.ZombiesEncountered;
+                    Assert(encPostDmg == encPreDmg + 1,
+                        $"Zombie TakeDamage from IdlePatrol registers encounter exactly 1x despite Chase transition ({encPreDmg} -> {encPostDmg})");
+                }
+
+                // 28c. Float Boundary & Rank Sync (0.394, 0.400, 0.694, 0.700)
+                float b0 = PerformanceEvaluator.CalculateDirectScore(0.394f, 0.394f, 0.394f, 0.394f, 0.394f, out DifficultyTier t0);
+                string r0 = CompletionScreenUI.GetRankForScore(b0);
+                float b1 = PerformanceEvaluator.CalculateDirectScore(0.400f, 0.400f, 0.400f, 0.400f, 0.400f, out DifficultyTier t1);
+                string r1 = CompletionScreenUI.GetRankForScore(b1);
+                float b2 = PerformanceEvaluator.CalculateDirectScore(0.694f, 0.694f, 0.694f, 0.694f, 0.694f, out DifficultyTier t2);
+                string r2 = CompletionScreenUI.GetRankForScore(b2);
+                float b3 = PerformanceEvaluator.CalculateDirectScore(0.700f, 0.700f, 0.700f, 0.700f, 0.700f, out DifficultyTier t3);
+                string r3 = CompletionScreenUI.GetRankForScore(b3);
+                Assert(t0 == DifficultyTier.Struggling && r0 == "C" &&
+                       t1 == DifficultyTier.Balanced && r1 == "B" &&
+                       t2 == DifficultyTier.Balanced && r2 == "B" &&
+                       t3 == DifficultyTier.PerformingWell && r3 == "A",
+                    $"Float boundaries & Rank sync exact (0.394={t0}/{r0}, 0.400={t1}/{r1}, 0.694={t2}/{r2}, 0.700={t3}/{r3})");
+
+                // 28d. Death Decay Feedback (Balanced -> Struggling on Retry, PerformingWell -> Balanced, Sector 1 aid)
+                gm.RetryRun();
+                player = GameObject.FindGameObjectWithTag("Player");
+                playerCtrl = player.GetComponent<DeadDepthsPlayerController>();
+                playerCtrl.TakeDamage(999f);
+                Assert(gm.ConsecutiveDeaths == 1, $"Player death increments ConsecutiveDeaths ({gm.ConsecutiveDeaths})");
+                gm.RetryRun();
+                Assert(diff.CurrentTier == DifficultyTier.Struggling &&
+                       worldGen.TotalZombiesSpawned == 3 &&
+                       gm.BandageCount == 2 &&
+                       gm.MedkitCount == 1,
+                    $"Death Decay steps down Balanced->Struggling on Retry with Sector 1 aid (Tier={diff.CurrentTier}, Z={worldGen.TotalZombiesSpawned}, B={gm.BandageCount}, M={gm.MedkitCount})");
+
+                diff.UpdateProfile(DifficultyTier.PerformingWell);
+                gm.RecordPlayerDeath();
+                gm.RetryRun();
+                Assert(diff.CurrentTier == DifficultyTier.Balanced,
+                    $"Death Decay steps down PerformingWell->Balanced on Retry (Tier={diff.CurrentTier})");
+                gm.CompleteLevel();
+                Assert(gm.ConsecutiveDeaths == 0, "CompleteLevel resets ConsecutiveDeaths to 0");
+
+                // 28e. Monotonic Crate Healing Economy (Struggling > Balanced > PerformingWell) + Full-Belt Auto-Heal
+                float SumWorldCrateHeal(DifficultyController.LevelDifficultyProfile prof)
+                {
+                    bool prevR = worldGen.MapConfig.UseRandomSeed;
+                    int prevS = worldGen.MapConfig.Seed;
+                    worldGen.MapConfig.UseRandomSeed = false;
+                    worldGen.MapConfig.Seed = 4242;
+                    worldGen.GenerateWorld(1, prof);
+                    worldGen.MapConfig.UseRandomSeed = prevR;
+                    worldGen.MapConfig.Seed = prevS;
+
+                    float totalHealHp = 0f;
+                    var crateList = GameObject.Find("SuppliesCrates")?.GetComponentsInChildren<SuppliesCrate>();
+                    if (crateList != null)
+                    {
+                        foreach (var sc in crateList)
+                        {
+                            foreach (var li in sc.LootContents)
+                            {
+                                if (li.ItemName == "Medkit") totalHealHp += 50f * li.Quantity;
+                                else if (li.ItemName == "Bandage") totalHealHp += 20f * li.Quantity;
+                            }
+                        }
+                    }
+                    return totalHealHp;
+                }
+
+                float strCrateHeal = SumWorldCrateHeal(diff.DdaConfig.Struggling);
+                float balCrateHeal = SumWorldCrateHeal(diff.DdaConfig.Balanced);
+                float pwCrateHeal = SumWorldCrateHeal(diff.DdaConfig.PerformingWell);
+                Assert(strCrateHeal > balCrateHeal && balCrateHeal > pwCrateHeal,
+                    $"Monotonic Crate Healing Economy: Struggling ({strCrateHeal} HP) > Balanced ({balCrateHeal} HP) > PerformingWell ({pwCrateHeal} HP)");
+
+                gm.RetryRun();
+                player = GameObject.FindGameObjectWithTag("Player");
+                playerCtrl = player.GetComponent<DeadDepthsPlayerController>();
+                playerCtrl.TakeDamage(15f); // 85 HP (>= 50%)
+                gm.AddBeltItem(BeltItemType.Bandage, gm.ManagerConfig.MaxBeltStack);
+                var fullBeltCrate = GameObject.Find("SuppliesCrates")?.GetComponentInChildren<SuppliesCrate>();
+                if (fullBeltCrate != null)
+                {
+                    fullBeltCrate.ConfigureLoot(new System.Collections.Generic.List<CrateLootItem> { new CrateLootItem("Bandage", 1, true) });
+                    Assert(Mathf.Approximately(fullBeltCrate.CrateConfig.MedkitHealAmount, 50f) &&
+                           Mathf.Approximately(fullBeltCrate.CrateConfig.BandageHealAmount, 20f),
+                        $"SuppliesCrate heal amounts match Quick-Belt (Medkit={fullBeltCrate.CrateConfig.MedkitHealAmount}, Bandage={fullBeltCrate.CrateConfig.BandageHealAmount})");
+                    player.transform.position = fullBeltCrate.transform.position;
+                    float hpPreFullBelt = playerCtrl.CurrentHealth;
+                    fullBeltCrate.StartInteraction(player.transform);
+                    fullBeltCrate.UpdateInteraction(fullBeltCrate.CrateConfig.OpenDuration + 0.1f);
+                    Assert(playerCtrl.CurrentHealth > hpPreFullBelt,
+                        $"Full-belt fallback auto-heals injured player when Bandage stack is already max ({hpPreFullBelt} -> {playerCtrl.CurrentHealth})");
+                }
+
+                // Partial-belt overflow at 51% HP (MaxBeltStack - 1 -> 1 to belt, 1 overflow auto-heal) & multi-item critical crate
+                gm.RetryRun();
+                player = GameObject.FindGameObjectWithTag("Player");
+                playerCtrl = player.GetComponent<DeadDepthsPlayerController>();
+                playerCtrl.TakeDamage(49f); // 51 HP (>= 50%)
+                gm.AddBeltItem(BeltItemType.Bandage, Mathf.Max(0, gm.ManagerConfig.MaxBeltStack - 1 - gm.BandageCount)); // Belt = MaxBeltStack - 1
+                var partialCrates = GameObject.Find("SuppliesCrates")?.GetComponentsInChildren<SuppliesCrate>();
+                if (partialCrates != null && partialCrates.Length > 1)
+                {
+                    var overflowCrate = partialCrates[0];
+                    overflowCrate.ConfigureLoot(new System.Collections.Generic.List<CrateLootItem> { new CrateLootItem("Bandage", 2, true) });
+                    player.transform.position = overflowCrate.transform.position;
+                    overflowCrate.StartInteraction(player.transform);
+                    overflowCrate.UpdateInteraction(overflowCrate.CrateConfig.OpenDuration + 0.1f);
+                    Assert(gm.BandageCount == gm.ManagerConfig.MaxBeltStack && Mathf.Approximately(playerCtrl.CurrentHealth, 71f),
+                        $"Partial-belt overflow at 51% HP fills belt ({gm.BandageCount}) and auto-heals overflow (51 -> {playerCtrl.CurrentHealth})");
+
+                    playerCtrl.TakeDamage(26f); // 71 -> 45 HP (< 50% critical)
+                    int medBeforeMulti = gm.MedkitCount;
+                    var multiCritCrate = partialCrates[1];
+                    multiCritCrate.ConfigureLoot(new System.Collections.Generic.List<CrateLootItem>
+                    {
+                        new CrateLootItem("Medkit", 1, true),
+                        new CrateLootItem("Bandage", 1, true)
+                    });
+                    // Ensure Bandage slot is not full so 2nd item can go to belt once Medkit lifts HP >= 50%
+                    gm.TryUseBeltSlot(0); // 9 -> 8 Bandages, 45 -> 65 HP; damage back down to 45 HP
+                    playerCtrl.TakeDamage(20f); // 45 HP
+                    int bandBeforeMulti = gm.BandageCount;
+                    player.transform.position = multiCritCrate.transform.position;
+                    multiCritCrate.StartInteraction(player.transform);
+                    multiCritCrate.UpdateInteraction(multiCritCrate.CrateConfig.OpenDuration + 0.1f);
+                    Assert(Mathf.Approximately(playerCtrl.CurrentHealth, 95f) &&
+                           gm.MedkitCount == medBeforeMulti &&
+                           gm.BandageCount == bandBeforeMulti + 1,
+                        $"Multi-item critical crate auto-heals Medkit (45 -> {playerCtrl.CurrentHealth}) then stocks Bandage to Quick-Belt ({bandBeforeMulti} -> {gm.BandageCount})");
+                }
+
+                // 28f. Spatial Pressure (MudPatchCount & ObjectiveGuardRatio) + Debug/Cheat Guard
+                bool prevRandSp = worldGen.MapConfig.UseRandomSeed;
+                int prevSeedSp = worldGen.MapConfig.Seed;
+                worldGen.MapConfig.UseRandomSeed = false;
+                worldGen.MapConfig.Seed = 5151;
+                worldGen.GenerateWorld(2, diff.DdaConfig.Struggling);
+                int strMud = worldGen.TotalMudPatchesSpawned;
+                int strGuards = worldGen.ObjectiveGuardZombiesSpawned;
+                worldGen.GenerateWorld(2, diff.DdaConfig.PerformingWell);
+                int pwMud = worldGen.TotalMudPatchesSpawned;
+                int pwGuards = worldGen.ObjectiveGuardZombiesSpawned;
+                worldGen.MapConfig.UseRandomSeed = prevRandSp;
+                worldGen.MapConfig.Seed = prevSeedSp;
+                Assert(strMud == 3 && pwMud == 8 && pwGuards > strGuards,
+                    $"Spatial DDA active: MudPatches (Str={strMud}, PW={pwMud}) & ObjectiveGuards (Str={strGuards}, PW={pwGuards})");
+
+                gm.RetryRun(); // Starts Sector 1 Balanced
+                player = GameObject.FindGameObjectWithTag("Player");
+                playerCtrl = player.GetComponent<DeadDepthsPlayerController>();
+                playerCtrl.SetGodMode(true);
+                Assert(tracker.CheatOrDebugUsedThisLevel, "Enabling GodMode during active level marks CheatOrDebugUsedThisLevel");
+                gm.CompleteLevel();
+                Assert(diff.CurrentTier == DifficultyTier.Balanced,
+                    $"Debug/GodMode guard prevents CompleteLevel from overwriting DDA tier (kept {diff.CurrentTier})");
+                gm.ProceedToNextLevel(); // Sector 2 with IsGodMode still enabled from Sector 1
+                Assert(playerCtrl.IsGodMode && tracker.CheatOrDebugUsedThisLevel,
+                    "Carrying active GodMode into Sector 2 keeps CheatOrDebugUsedThisLevel marked");
+                gm.CompleteLevel();
+                Assert(diff.CurrentTier == DifficultyTier.Balanced,
+                    $"Carrying active GodMode into Sector 2 still prevents CompleteLevel from overwriting DDA tier (kept {diff.CurrentTier})");
+                playerCtrl.SetGodMode(false);
+                gm.RetryRun();
 
                 Debug.Log($"\n===========================================");
                 Debug.Log($"TEST SUMMARY: PASSED={passed}, FAILED={failed}");

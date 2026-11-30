@@ -264,7 +264,7 @@ namespace DeadDepths.UI
             float perf = gm != null ? gm.LastEvaluatedPerfScore : 0.5f;
             string nextTier = gm != null ? gm.LastEvaluatedTier.ToString() : "Balanced";
 
-            string rank = perf >= 0.80f ? "S" : (perf >= 0.62f ? "A" : (perf >= 0.42f ? "B" : "C"));
+            string rank = GetRankForScore(perf);
             Color rankCol = rank == "S" ? new Color(1f, 0.82f, 0.22f)
                           : (rank == "A" ? new Color(0.32f, 0.92f, 0.54f)
                           : (rank == "B" ? new Color(0.36f, 0.76f, 0.98f) : new Color(0.75f, 0.78f, 0.82f)));
@@ -296,6 +296,11 @@ namespace DeadDepths.UI
             {
                 uguiDdaNext.text = $"NEXT SECTOR DDA ADAPTATION TIER: {nextTier.ToUpperInvariant()}";
             }
+        }
+
+        public static string GetRankForScore(float perf)
+        {
+            return perf >= 0.85f ? "S" : (perf >= 0.70f ? "A" : (perf >= 0.40f ? "B" : "C"));
         }
 
         public void Show(int levelNumber)
