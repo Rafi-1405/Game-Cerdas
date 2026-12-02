@@ -229,11 +229,16 @@ namespace DeadDepths.Editor
             Debug.Log($"[DeadDepths] Successfully created scene at: {scenePath}");
 
             // 8. Update EditorBuildSettings
-            EditorBuildSettingsScene[] newScenes = new EditorBuildSettingsScene[]
+            var buildScenes = new List<EditorBuildSettingsScene>
             {
                 new EditorBuildSettingsScene(scenePath, true)
             };
-            EditorBuildSettings.scenes = newScenes;
+            const string mlAgentsScenePath = "Assets/Scenes/MLAgents_MoveToTarget.unity";
+            if (File.Exists(mlAgentsScenePath))
+            {
+                buildScenes.Add(new EditorBuildSettingsScene(mlAgentsScenePath, true));
+            }
+            EditorBuildSettings.scenes = buildScenes.ToArray();
             AssetDatabase.SaveAssets();
             AssetDatabase.Refresh();
         }
@@ -333,9 +338,16 @@ namespace DeadDepths.Editor
             string buildDir = "Builds";
             if (!Directory.Exists(buildDir)) Directory.CreateDirectory(buildDir);
 
+            var scenesList = new List<string> { "Assets/Scenes/DeadDepths.unity" };
+            const string mlAgentsScenePath = "Assets/Scenes/MLAgents_MoveToTarget.unity";
+            if (File.Exists(mlAgentsScenePath))
+            {
+                scenesList.Add(mlAgentsScenePath);
+            }
+
             var options = new BuildPlayerOptions
             {
-                scenes = new[] { "Assets/Scenes/DeadDepths.unity" },
+                scenes = scenesList.ToArray(),
                 locationPathName = Path.Combine(buildDir, "DeadDepths.exe"),
                 target = BuildTarget.StandaloneWindows64,
                 options = BuildOptions.None

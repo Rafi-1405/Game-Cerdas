@@ -1,5 +1,6 @@
 using TMPro;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 using DeadDepths.Audio;
 using DeadDepths.Core;
 using UTS.Audio;
@@ -141,6 +142,20 @@ namespace DeadDepths.UI
                 {
                     AudioManager.Instance?.PlayCue(SfxCue.UI);
                     SettingsModalUI.Instance?.Open();
+                });
+            y -= 62f;
+
+            uiRoot.CreateButton(rootRt, "MLAgentsLabBtn", "ML-AGENTS LAB (RL)", 17f,
+                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(72f, y), new Vector2(360f, 48f),
+                new Color(0.12f, 0.34f, 0.48f, 1f), new Color(0.18f, 0.48f, 0.66f, 1f), () =>
+                {
+                    AudioManager.Instance?.PlayCue(SfxCue.UI);
+                    if (SettingsModalUI.Instance != null && SettingsModalUI.Instance.IsOpen)
+                    {
+                        SettingsModalUI.Instance.Close();
+                    }
+                    Time.timeScale = 1f;
+                    SceneManager.LoadScene("MLAgents_MoveToTarget");
                 });
             y -= 62f;
 

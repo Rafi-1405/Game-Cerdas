@@ -14,9 +14,14 @@ using DeadDepths.AI;
 using DeadDepths.Audio;
 using DeadDepths.Core;
 using DeadDepths.Interactive;
+using DeadDepths.MLAgentsLab;
 using DeadDepths.PCG;
 using DeadDepths.Player;
 using DeadDepths.UI;
+using Unity.MLAgents;
+using Unity.MLAgents.Actuators;
+using Unity.MLAgents.Policies;
+using Unity.MLAgents.Sensors;
 using UTS.Audio;
 
 namespace DeadDepths.Editor
@@ -2158,6 +2163,133 @@ namespace DeadDepths.Editor
                         $"WeaponCard HUD displays Tactical Pistol state on 1 line ({wNameTxt?.text} lines={wNameTxt?.textInfo.lineCount} / {wAmmoTxt?.text})");
                 }
                 gm.RetryRun();
+
+                // 30. Praktikum 14 ML-Agents Integration Verification
+                var mainMenuMlBtn = mainMenuCheck != null
+                    ? mainMenuCheck.transform.Find("MainMenuContainer/MLAgentsLabBtn")?.GetComponent<Button>()
+                    : null;
+                Assert(mainMenuMlBtn != null, "MainMenuUI includes ML-AGENTS LAB (RL) navigation button");
+
+                const string mlScenePath = "Assets/Scenes/MLAgents_MoveToTarget.unity";
+                Assert(File.Exists(mlScenePath), $"ML-Agents scene exists at {mlScenePath}");
+
+                bool hasMainInBuild = false;
+                bool hasMlInBuild = false;
+                foreach (var bs in EditorBuildSettings.scenes)
+                {
+                    if (bs.enabled && bs.path == "Assets/Scenes/DeadDepths.unity") hasMainInBuild = true;
+                    if (bs.enabled && bs.path == mlScenePath) hasMlInBuild = true;
+                }
+                Assert(hasMainInBuild && hasMlInBuild,
+                    $"EditorBuildSettings includes both DeadDepths and MLAgents_MoveToTarget (main={hasMainInBuild}, ml={hasMlInBuild})");
+
+                var mlScene = EditorSceneManager.OpenScene(mlScenePath, OpenSceneMode.Single);
+                Assert(mlScene.IsValid(), "MLAgents_MoveToTarget scene loaded cleanly");
+
+                var labCtrl = UnityEngine.Object.FindAnyObjectByType<MLAgentsLabController>();
+                Assert(labCtrl != null, "MLAgentsLabController present in MLAgents_MoveToTarget scene");
+
+                var allAgents = UnityEngine.Object.FindObjectsByType<MoveToTargetAgent>(FindObjectsInactive.Include);
+                Assert(allAgents.Length == 9, $"9 parallel training areas configured (count={allAgents.Length})");
+
+                var activeAgents = UnityEngine.Object.FindObjectsByType<MoveToTargetAgent>(FindObjectsInactive.Exclude);
+                Assert(activeAgents.Length == 1, $"Interactive default activates 1 arena on entry (active={activeAgents.Length})");
+
+                if (activeAgents.Length > 0)
+                {
+                    var mlAgent = activeAgents[0];
+                    var bp = mlAgent.GetComponent<BehaviorParameters>();
+                    var dr = mlAgent.GetComponent<DecisionRequester>();
+                    var rb = mlAgent.GetComponent<Rigidbody>();
+                    var col = mlAgent.GetComponent<CapsuleCollider>();
+                    var anim = mlAgent.GetComponentInChildren<Animator>(true);
+                    var trail = mlAgent.GetComponentInChildren<TrailRenderer>(true);
+
+                    Assert(bp != null && bp.BehaviorName == "MoveToTarget" &&
+                           bp.BrainParameters.VectorObservationSize == 5 &&
+                           bp.BrainParameters.ActionSpec.NumContinuousActions == 2,
+                        $"BehaviorParameters configured cleanly (name={bp?.BehaviorName}, obs={bp?.BrainParameters.VectorObservationSize}, cont={bp?.BrainParameters.ActionSpec.NumContinuousActions})");
+                    Assert(dr != null && dr.DecisionPeriod == 5, $"DecisionRequester DecisionPeriod == 5 (actual={dr?.DecisionPeriod})");
+                    Assert(mlAgent.GetComponents<Agent>().Length == 1,
+                        $"Agent GameObject has exactly 1 Agent component (MoveToTargetAgent only, count={mlAgent.GetComponents<Agent>().Length})");
+                    Assert(mlAgent.MaxStep == 500, $"MoveToTargetAgent MaxStep == 500 (actual={mlAgent.MaxStep})");
+                    Assert(rb != null && col != null && anim != null && trail != null,
+                        "MoveToTargetAgent has Rigidbody, CapsuleCollider, Zombie Animator, and TrailRenderer");
+
+                    mlAgent.Initialize();
+                    mlAgent.OnEpisodeBegin();
+                    float spawnDist = Vector2.Distance(
+                        new Vector2(mlAgent.transform.localPosition.x, mlAgent.transform.localPosition.z),
+                        new Vector2(mlAgent.TargetTransform.localPosition.x, mlAgent.TargetTransform.localPosition.z));
+                    Assert(spawnDist >= 3.0f - 0.01f && rb.linearVelocity == Vector3.zero,
+                        $"OnEpisodeBegin resets velocity and spaces Agent/Target >= 3.0m (dist={spawnDist:F2}m)");
+
+                    var probeSensor = new VectorSensor(8);
+                    mlAgent.CollectObservations(probeSensor);
+                    var obsField = typeof(VectorSensor).GetField("m_Observations", BindingFlags.Instance | BindingFlags.NonPublic);
+                    var obsList = obsField?.GetValue(probeSensor) as System.Collections.Generic.List<float>;
+                    Assert(obsList != null && obsList.Count == 5,
+                        $"CollectObservations emits exact 5 vector values (actual={obsList?.Count})");
+
+                    var heuristicBuffers = new ActionBuffers(new float[2], Array.Empty<int>());
+                    mlAgent.Heuristic(heuristicBuffers);
+                    Assert(heuristicBuffers.ContinuousActions.Length == 2,
+                        "Heuristic produces 2 continuous actions cleanly");
+                }
+
+                Assert(File.Exists(MLAgentsSceneBuilder.BaselineModelPath) && File.Exists(MLAgentsSceneBuilder.ModifiedModelPath),
+                    "Trained ONNX models exist for both Baseline (Model A) and Modified (Model B)");
+                Assert(labCtrl != null && labCtrl.HasBaselineModel && labCtrl.HasModifiedModel,
+                    "MLAgentsLabController references both Baseline and Modified ModelAssets");
+
+                // Verify 4-arena camera framing fits all 4 platforms inside viewport [0.05..0.95] at 16:9
+                var labCam = UnityEngine.Object.FindAnyObjectByType<Camera>();
+                if (labCtrl != null && labCam != null)
+                {
+                    var fourPosField = typeof(MLAgentsLabController).GetField("fourArenasCamPos", BindingFlags.Instance | BindingFlags.NonPublic);
+                    var fourEulerField = typeof(MLAgentsLabController).GetField("fourArenasCamEuler", BindingFlags.Instance | BindingFlags.NonPublic);
+                    Vector3 savedPos = labCam.transform.position;
+                    Quaternion savedRot = labCam.transform.rotation;
+                    float savedAspect = labCam.aspect;
+
+                    labCam.transform.position = (Vector3)fourPosField.GetValue(labCtrl);
+                    labCam.transform.rotation = Quaternion.Euler((Vector3)fourEulerField.GetValue(labCtrl));
+                    labCam.aspect = 16f / 9f;
+
+                    Vector3[] fourCenters =
+                    {
+                        new Vector3(0f, 0f, 0f),
+                        new Vector3(22f, 0f, 0f),
+                        new Vector3(0f, 0f, 22f),
+                        new Vector3(22f, 0f, 22f)
+                    };
+                    Vector3[] cornerOffsets =
+                    {
+                        new Vector3(-7f, 0f, -7f),
+                        new Vector3(7f, 0f, -7f),
+                        new Vector3(-7f, 0f, 7f),
+                        new Vector3(7f, 0f, 7f)
+                    };
+                    float minVpX = 99f, maxVpX = -99f, minVpY = 99f, maxVpY = -99f;
+                    foreach (var c in fourCenters)
+                    {
+                        foreach (var o in cornerOffsets)
+                        {
+                            Vector3 vp = labCam.WorldToViewportPoint(c + o);
+                            minVpX = Mathf.Min(minVpX, vp.x);
+                            maxVpX = Mathf.Max(maxVpX, vp.x);
+                            minVpY = Mathf.Min(minVpY, vp.y);
+                            maxVpY = Mathf.Max(maxVpY, vp.y);
+                        }
+                    }
+
+                    labCam.transform.position = savedPos;
+                    labCam.transform.rotation = savedRot;
+                    labCam.aspect = savedAspect;
+
+                    Assert(minVpX >= 0.05f && maxVpX <= 0.95f && minVpY >= 0.05f && maxVpY <= 0.95f,
+                        $"4-Arena camera frames all 4 platforms inside viewport [0.05..0.95] (vpX=[{minVpX:F3},{maxVpX:F3}], vpY=[{minVpY:F3},{maxVpY:F3}])");
+                }
 
                 Debug.Log($"\n===========================================");
                 Debug.Log($"TEST SUMMARY: PASSED={passed}, FAILED={failed}");
