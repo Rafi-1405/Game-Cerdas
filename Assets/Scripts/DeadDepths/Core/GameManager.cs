@@ -55,6 +55,12 @@ namespace DeadDepths.Core
             public int ChargerKillScore = 250;
             public int CrateOpenScore = 150;
             public int LevelClearBaseBonus = 500;
+
+            [Header("Tactical Pistol Ammo")]
+            public int PistolMagazineSize = 15;
+            public int InitialPistolMagAmmo = 15;
+            public int InitialPistolReserveAmmo = 15;
+            public int MaxPistolReserveAmmo = 90;
         }
         #endregion
 
@@ -83,6 +89,7 @@ namespace DeadDepths.Core
         public float LastLevelClearTime { get; private set; } = 0f;
         public float LastEvaluatedPerfScore { get; private set; } = 0.5f;
         public DifficultyTier LastEvaluatedTier { get; private set; } = DifficultyTier.Balanced;
+        public float LastEvaluatedDifficultyIndex { get; private set; } = 0.20f;
         public int ConsecutiveDeaths { get; private set; } = 0;
         private bool lastRunEndedInDeath = false;
 
@@ -103,6 +110,11 @@ namespace DeadDepths.Core
         public float AdrenalineBuffRemaining { get; private set; } = 0f;
         public bool IsAdrenalineActive => AdrenalineBuffRemaining > 0f;
 
+        // Tactical Pistol Magazine & Reserve Ammo
+        public int PistolMagAmmo { get; private set; } = 15;
+        public int PistolReserveAmmo { get; private set; } = 15;
+        public int PistolMagazineSize => Mathf.Max(1, managerConfig != null ? managerConfig.PistolMagazineSize : 15);
+
         private readonly float[] beltCooldownRemaining = new float[3];
         private readonly float[] beltCooldownDuration = { 1.0f, 1.5f, 8.0f };
 
@@ -117,6 +129,7 @@ namespace DeadDepths.Core
         public event Action<bool> OnPauseChanged;
         public event Action OnObjectiveUpdated;
         public event Action OnBeltUpdated;
+        public event Action<int, int> OnWeaponAmmoUpdated;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStatics()
@@ -138,6 +151,8 @@ namespace DeadDepths.Core
 
             ApplyFallbackDefaults();
             CurrentLevel = managerConfig.StartingLevel;
+            PistolMagAmmo = Mathf.Clamp(managerConfig.InitialPistolMagAmmo, 0, PistolMagazineSize);
+            PistolReserveAmmo = Mathf.Clamp(managerConfig.InitialPistolReserveAmmo, 0, managerConfig.MaxPistolReserveAmmo);
             LoadPersistentRecords();
         }
 
@@ -165,6 +180,10 @@ namespace DeadDepths.Core
             if (managerConfig.StrugglingBonusMedkits < 0) managerConfig.StrugglingBonusMedkits = 1;
             if (managerConfig.StrugglingBonusAdrenaline < 0) managerConfig.StrugglingBonusAdrenaline = 1;
             if (managerConfig.MaxBeltStack <= 0) managerConfig.MaxBeltStack = 9;
+            if (managerConfig.PistolMagazineSize <= 0) managerConfig.PistolMagazineSize = 15;
+            if (managerConfig.InitialPistolMagAmmo < 0) managerConfig.InitialPistolMagAmmo = 15;
+            if (managerConfig.InitialPistolReserveAmmo < 0) managerConfig.InitialPistolReserveAmmo = 15;
+            if (managerConfig.MaxPistolReserveAmmo <= 0) managerConfig.MaxPistolReserveAmmo = 90;
         }
 
         private void LoadPersistentRecords()
@@ -298,8 +317,9 @@ namespace DeadDepths.Core
             if (perfTracker == null) perfTracker = PlayerPerformanceTracker.Instance ?? FindAnyObjectByType<PlayerPerformanceTracker>();
 
             var profile = diffController != null
-                ? diffController.UpdateProfile(DifficultyTier.Balanced)
+                ? diffController.ResetToInitialDifficulty()
                 : new DifficultyController.LevelDifficultyProfile();
+            LastEvaluatedDifficultyIndex = diffController != null ? diffController.DifficultyIndex : 0.20f;
 
             CurrentLevel = managerConfig.StartingLevel;
             if (worldGen != null)
@@ -319,6 +339,7 @@ namespace DeadDepths.Core
             OnMainMenuChanged?.Invoke(true);
             OnObjectiveUpdated?.Invoke();
             OnBeltUpdated?.Invoke();
+            OnWeaponAmmoUpdated?.Invoke(PistolMagAmmo, PistolReserveAmmo);
         }
 
         public void RecordPlayerDeath()
@@ -406,12 +427,15 @@ namespace DeadDepths.Core
             if (perfTracker == null) perfTracker = PlayerPerformanceTracker.Instance ?? FindAnyObjectByType<PlayerPerformanceTracker>();
 
             var profile = diffController != null ? diffController.CurrentProfile : new DifficultyController.LevelDifficultyProfile();
-            DifficultyTier activeTier = diffController != null ? diffController.CurrentTier : DifficultyTier.Balanced;
+            DifficultyTier activeTier = diffController != null ? diffController.CurrentTier : DifficultyTier.Struggling;
+            float diffIndex = diffController != null ? diffController.DifficultyIndex : 0.20f;
+            bool needsSectorOneAid = ConsecutiveDeaths > 0 ||
+                (diffController != null && diffIndex < diffController.DdaConfig.InitialDifficultyIndex - 0.001f);
 
-            // Apply dynamic initial supply scaling for Sector 2+ or Sector 1 when Struggling
-            if (CurrentLevel > 1 || activeTier == DifficultyTier.Struggling)
+            // Apply dynamic initial supply scaling for Sector 2+ or Sector 1 after death decay / sub-initial difficulty
+            if (CurrentLevel > 1 || needsSectorOneAid)
             {
-                ApplySectorInitialSupplies(CurrentLevel, activeTier);
+                ApplySectorInitialSupplies(CurrentLevel, activeTier, diffIndex);
             }
 
             if (worldGen != null)
@@ -426,6 +450,7 @@ namespace DeadDepths.Core
 
             OnObjectiveUpdated?.Invoke();
             OnBeltUpdated?.Invoke();
+            OnWeaponAmmoUpdated?.Invoke(PistolMagAmmo, PistolReserveAmmo);
             OnLevelStarted?.Invoke(CurrentLevel);
         }
 
@@ -449,20 +474,23 @@ namespace DeadDepths.Core
             Time.timeScale = 1f;
 
             if (diffController == null) diffController = DifficultyController.Instance ?? FindAnyObjectByType<DifficultyController>();
-            DifficultyTier targetTier = DifficultyTier.Balanced;
             if (lastRunEndedInDeath)
             {
-                DifficultyTier prevTier = diffController != null ? diffController.CurrentTier : DifficultyTier.Balanced;
-                targetTier = prevTier == DifficultyTier.PerformingWell
-                    ? DifficultyTier.Balanced
-                    : DifficultyTier.Struggling;
+                if (diffController != null)
+                {
+                    diffController.ApplyDeathDecay();
+                }
+            }
+            else
+            {
+                ConsecutiveDeaths = 0;
+                if (diffController != null)
+                {
+                    diffController.ResetToInitialDifficulty();
+                }
             }
             lastRunEndedInDeath = false;
-
-            if (diffController != null)
-            {
-                diffController.UpdateProfile(targetTier);
-            }
+            LastEvaluatedDifficultyIndex = diffController != null ? diffController.DifficultyIndex : 0.20f;
 
             OnScoreChanged?.Invoke(TotalScore);
             StartLevel(managerConfig.StartingLevel);
@@ -476,6 +504,45 @@ namespace DeadDepths.Core
             AdrenalineCount = Mathf.Clamp(managerConfig.BaseInitialAdrenaline, 0, managerConfig.MaxBeltStack);
             AdrenalineBuffRemaining = 0f;
             Array.Clear(beltCooldownRemaining, 0, beltCooldownRemaining.Length);
+
+            PistolMagAmmo = Mathf.Clamp(managerConfig.InitialPistolMagAmmo, 0, PistolMagazineSize);
+            PistolReserveAmmo = Mathf.Clamp(managerConfig.InitialPistolReserveAmmo, 0, managerConfig.MaxPistolReserveAmmo);
+            OnWeaponAmmoUpdated?.Invoke(PistolMagAmmo, PistolReserveAmmo);
+        }
+
+        public bool TryConsumePistolRound()
+        {
+            if (PistolMagAmmo <= 0) return false;
+            PistolMagAmmo--;
+            OnWeaponAmmoUpdated?.Invoke(PistolMagAmmo, PistolReserveAmmo);
+            return true;
+        }
+
+        public void AddPistolAmmo(int amount)
+        {
+            if (amount <= 0) return;
+            ApplyFallbackDefaults();
+            PistolReserveAmmo = Mathf.Min(managerConfig.MaxPistolReserveAmmo, PistolReserveAmmo + amount);
+            OnWeaponAmmoUpdated?.Invoke(PistolMagAmmo, PistolReserveAmmo);
+        }
+
+        public int FinishPistolReload()
+        {
+            int needed = PistolMagazineSize - PistolMagAmmo;
+            if (needed <= 0 || PistolReserveAmmo <= 0) return 0;
+            int loaded = Mathf.Min(needed, PistolReserveAmmo);
+            PistolMagAmmo += loaded;
+            PistolReserveAmmo -= loaded;
+            OnWeaponAmmoUpdated?.Invoke(PistolMagAmmo, PistolReserveAmmo);
+            return loaded;
+        }
+
+        public void SetPistolAmmoForTest(int magAmmo, int reserveAmmo)
+        {
+            ApplyFallbackDefaults();
+            PistolMagAmmo = Mathf.Clamp(magAmmo, 0, PistolMagazineSize);
+            PistolReserveAmmo = Mathf.Clamp(reserveAmmo, 0, managerConfig.MaxPistolReserveAmmo);
+            OnWeaponAmmoUpdated?.Invoke(PistolMagAmmo, PistolReserveAmmo);
         }
 
         /// <summary>
@@ -511,7 +578,7 @@ namespace DeadDepths.Core
             }
         }
 
-        private void ApplySectorInitialSupplies(int levelNumber, DifficultyTier tier)
+        private void ApplySectorInitialSupplies(int levelNumber, DifficultyTier tier, float diffIndex)
         {
             CalculateInitialSuppliesForSector(levelNumber, tier, out int targetBandages, out int targetMedkits, out int targetAdrenaline);
 
@@ -523,12 +590,17 @@ namespace DeadDepths.Core
             MedkitCount = Mathf.Min(managerConfig.MaxBeltStack, Mathf.Max(MedkitCount, targetMedkits));
             AdrenalineCount = Mathf.Min(managerConfig.MaxBeltStack, Mathf.Max(AdrenalineCount, targetAdrenaline));
 
+            int minReserve = Mathf.RoundToInt(Mathf.Lerp(18f, 6f, Mathf.Clamp01(diffIndex)));
+            int addedAmmo = Mathf.Max(0, minReserve - PistolReserveAmmo);
+            PistolReserveAmmo = Mathf.Min(managerConfig.MaxPistolReserveAmmo, Mathf.Max(PistolReserveAmmo, minReserve));
+
             var notif = ItemNotificationManager.Instance;
             if (notif != null)
             {
                 if (addedBandages > 0) notif.PostNotification("Sector Resupply: Bandage", addedBandages);
                 if (addedMedkits > 0) notif.PostNotification("Sector Resupply: Medkit", addedMedkits);
                 if (addedAdrenaline > 0) notif.PostNotification("Sector Resupply: Adrenaline", addedAdrenaline);
+                if (addedAmmo > 0) notif.PostNotification("Sector Resupply: Pistol Ammo", addedAmmo);
             }
         }
 
@@ -709,13 +781,15 @@ namespace DeadDepths.Core
                 if (perfTracker.CheatOrDebugUsedThisLevel)
                 {
                     LastEvaluatedTier = diffController.CurrentTier;
+                    LastEvaluatedDifficultyIndex = diffController.DifficultyIndex;
                     Debug.Log($"[GameManager] Level {CurrentLevel} Cleared (Debug/GodMode used) — DDA overwrite skipped. Tier kept: {LastEvaluatedTier}");
                 }
                 else
                 {
-                    LastEvaluatedTier = tier;
-                    diffController.UpdateProfile(tier);
-                    Debug.Log($"[GameManager] Level {CurrentLevel} Cleared! Score: {TotalScore}, Perf: {LastEvaluatedPerfScore:F2}, Next Tier: {tier}");
+                    diffController.ApplyPerformanceEvaluation(LastEvaluatedPerfScore);
+                    LastEvaluatedTier = diffController.CurrentTier;
+                    LastEvaluatedDifficultyIndex = diffController.DifficultyIndex;
+                    Debug.Log($"[GameManager] Level {CurrentLevel} Cleared! Score: {TotalScore}, Perf: {LastEvaluatedPerfScore:F2}, D={diffController.DifficultyIndex:F2}, Next Tier: {LastEvaluatedTier}");
                 }
             }
 

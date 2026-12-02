@@ -150,7 +150,7 @@ namespace DeadDepths.UI
 
             // Collapsible Field Manual overlay on right side
             var manCard = uiRoot.CreatePanel(rootRt, "FieldManualCard",
-                new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-72f, 0f), new Vector2(560f, 520f),
+                new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-72f, 0f), new Vector2(580f, 560f),
                 DeadDepthsUIArtFactory.ChamferedCardSprite, Color.white, true);
             manualPanel = manCard.gameObject;
 
@@ -160,20 +160,22 @@ namespace DeadDepths.UI
 
             string controlsBody =
                 "<b>[WASD / Arrows]</b>  Isometric movement (avoid dark mud pools)\n" +
-                "<b>[Hold RMB]</b>  Combat Aim Stance (free cursor aim, backpedal, look-ahead)\n" +
+                "<b>[Hold RMB]</b>  Combat Aim Stance (stabilize Pistol cone, Aim Outline, backpedal)\n" +
+                "<b>[Q]</b>  Swap Weapon: Machete (Melee)  <->  M9 Tactical Pistol (15-rd)\n" +
+                "<b>[R]</b>  Reload Tactical Pistol (when holding Pistol)\n" +
+                "<b>[LMB / Space / F]</b>  Attack (Machete 3-Hit Slash Arc / Fire Pistol)\n" +
                 "<b>[Tap Shift]</b>  Quick Dodge burst with i-frames (cancels crates & crouch)\n" +
                 "<b>[Hold Shift]</b>  Tactical Sprint (drains Stamina)\n" +
-                "<b>[LMB / Space / F]</b>  3-Hit Melee Combo & breakable barricades\n" +
                 "<b>[C]</b>  Toggle Crouch Stealth (reduces zombie vision range by 35%)\n" +
                 "<b>[T] / [L]</b>  Toggle Dual-Beam Tactical Flashlight\n" +
-                "<b>[Hold E]</b>  Search Supplies Crate (+1 Supply Intel & Medical Loot)\n" +
+                "<b>[Hold E]</b>  Search Supplies Crate (+1 Intel, Ammo & Medical Loot)\n" +
                 "<b>[1] [2] [3]</b>  Quick-Use Belt: Bandage / Medkit / Adrenaline\n" +
                 "<b>[M] / [ESC]</b>  Toggle Corner Minimap / Pause Menu\n" +
                 "<b>[F1] / [G]</b>  AI & PCG Debug Inspector / God Mode";
 
-            uiRoot.CreateText(manCard, "ManBody", controlsBody, 16f, FontStyles.Normal,
+            uiRoot.CreateText(manCard, "ManBody", controlsBody, 15.5f, FontStyles.Normal,
                 new Color(0.86f, 0.90f, 0.96f), TextAlignmentOptions.TopLeft,
-                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -68f), new Vector2(-48f, 370f));
+                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -66f), new Vector2(-48f, 415f));
 
             uiRoot.CreateButton(manCard, "CloseManBtn", "CLOSE MANUAL", 16f,
                 new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 20f), new Vector2(200f, 42f),

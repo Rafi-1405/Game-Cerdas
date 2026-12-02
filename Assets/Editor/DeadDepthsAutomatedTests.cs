@@ -1071,7 +1071,7 @@ namespace DeadDepths.Editor
                     Assert(ringCount == 1, $"DeadDepthsAimReticle creates exactly 1 AimReticleRing without duplicates (count={ringCount})");
                 }
 
-                // 26. Bug Fix & Optimization Regression Checks (MainMenu Hide on Deploy, Sector Zombie Scaling, Dynamic Initial Supply, Tree Canopy See-Through)
+                // 26. Bug Fix & Optimization Regression Checks (MainMenu Hide on Deploy, Continuous DDA Scaling, Dynamic Initial Supply, Tree Canopy See-Through)
                 var mainMenuCheck = MainMenuUI.Instance ?? UnityEngine.Object.FindAnyObjectByType<MainMenuUI>();
                 var pauseMenuCheck = PauseMenuUI.Instance ?? UnityEngine.Object.FindAnyObjectByType<PauseMenuUI>();
                 if (mainMenuCheck != null)
@@ -1092,16 +1092,51 @@ namespace DeadDepths.Editor
                     Assert(!gm.IsPaused && !pauseMenuCheck.IsVisible, "RetryRun hides PauseMenuUI cleanly");
                 }
 
-                // Sector zombie scaling: Sector 1 Balanced < 5 zombies (4), +1 per next sector, and Struggling < Balanced < PerformingWell
+                // Continuous DDA Scaling & Warm-Up Progression
                 gm.RetryRun();
                 int zLevel1 = worldGen.TotalZombiesSpawned;
-                Assert(zLevel1 > 0 && zLevel1 < 5, $"Sector 1 spawns fewer than 5 zombies (actual={zLevel1})");
+                var horde26 = GameObject.Find("ZombieHorde");
+                int s1Walkers = 0, s1Spitters = 0, s1Chargers = 0;
+                if (horde26 != null)
+                {
+                    foreach (var z in horde26.GetComponentsInChildren<ZombieController>())
+                    {
+                        if (z.Archetype == ZombieArchetype.Walker) s1Walkers++;
+                        else if (z.Archetype == ZombieArchetype.Spitter) s1Spitters++;
+                        else if (z.Archetype == ZombieArchetype.Charger) s1Chargers++;
+                    }
+                }
+                Assert(zLevel1 >= 6 && zLevel1 < 12 && Mathf.Approximately(diff.DifficultyIndex, 0.20f),
+                    $"Sector 1 warm-up (D={diff.DifficultyIndex:F2}) spawns 8-9 zombies (actual={zLevel1})");
+                Assert(s1Chargers == 0 && s1Walkers > s1Spitters,
+                    $"Sector 1 warm-up is Walker-heavy with 0 Chargers (W={s1Walkers}, S={s1Spitters}, C={s1Chargers})");
+
+                diff.ApplyPerformanceEvaluation(0.92f);
                 gm.ProceedToNextLevel();
                 int zLevel2 = worldGen.TotalZombiesSpawned;
-                Assert(zLevel2 == zLevel1 + 1, $"Sector 2 increases zombie count by 1 ({zLevel1} -> {zLevel2})");
+                var horde26S2 = GameObject.Find("ZombieHorde");
+                int s2Chargers = 0;
+                if (horde26S2 != null)
+                {
+                    foreach (var z in horde26S2.GetComponentsInChildren<ZombieController>())
+                    {
+                        if (z.Archetype == ZombieArchetype.Charger) s2Chargers++;
+                    }
+                }
+                Assert(zLevel2 > zLevel1 && s2Chargers >= 1,
+                    $"High performance raises Sector 2 zombie count & unlocks Chargers ({zLevel1} -> {zLevel2}, D={diff.DifficultyIndex:F2}, C={s2Chargers})");
+
+                diff.ApplyPerformanceEvaluation(0.92f);
                 gm.ProceedToNextLevel();
                 int zLevel3 = worldGen.TotalZombiesSpawned;
-                Assert(zLevel3 == zLevel2 + 1, $"Sector 3 increases zombie count by 1 ({zLevel2} -> {zLevel3})");
+                Assert(zLevel3 > zLevel2,
+                    $"Continued high performance raises Sector 3 zombie count further ({zLevel2} -> {zLevel3}, D={diff.DifficultyIndex:F2})");
+
+                diff.ApplyPerformanceEvaluation(0.10f);
+                gm.ProceedToNextLevel();
+                int zLevel4 = worldGen.TotalZombiesSpawned;
+                Assert(zLevel4 < zLevel3,
+                    $"Low performance adapts Sector 4 zombie count downward ({zLevel3} -> {zLevel4}, D={diff.DifficultyIndex:F2})");
 
                 int s2StrZ = diff.GetZombieCountForLevel(2, diff.DdaConfig.Struggling);
                 int s2BalZ = diff.GetZombieCountForLevel(2, diff.DdaConfig.Balanced);
@@ -1274,14 +1309,14 @@ namespace DeadDepths.Editor
                     {
                         foreach (var item in sc.LootContents)
                         {
-                            if (item.ItemName != "Medkit" && item.ItemName != "Bandage" && item.ItemName != "Adrenaline")
+                            if (item.ItemName != "Medkit" && item.ItemName != "Bandage" && item.ItemName != "Adrenaline" && item.ItemName != "Pistol Ammo")
                                 crateLootValid = false;
                             if (item.ItemName == "Bandage" && item.Quantity == 2)
                                 bandageCrate = sc;
                         }
                     }
                 }
-                Assert(crateLootValid, "SuppliesCrates contain only functional Quick-Belt items (no unimplemented ammo/scrap)");
+                Assert(crateLootValid, "SuppliesCrates contain only functional Quick-Belt & Pistol Ammo items (no unimplemented scrap/rifle)");
                 if (bandageCrate == null && allCrates != null && allCrates.Length > 0)
                 {
                     bandageCrate = allCrates[0];
@@ -1582,24 +1617,32 @@ namespace DeadDepths.Editor
                        t3 == DifficultyTier.PerformingWell && r3 == "A",
                     $"Float boundaries & Rank sync exact (0.394={t0}/{r0}, 0.400={t1}/{r1}, 0.694={t2}/{r2}, 0.700={t3}/{r3})");
 
-                // 28d. Death Decay Feedback (Balanced -> Struggling on Retry, PerformingWell -> Balanced, Sector 1 aid)
+                // 28d. Continuous Death Decay Feedback (D=0.20 -> 0.05 lowering 9 -> 6 zombies + Sector 1 aid, PerformingWell decay across hysteresis)
                 gm.RetryRun();
+                int preDeathZ = worldGen.TotalZombiesSpawned;
+                float preDeathD = diff.DifficultyIndex;
                 player = GameObject.FindGameObjectWithTag("Player");
                 playerCtrl = player.GetComponent<DeadDepthsPlayerController>();
                 playerCtrl.TakeDamage(999f);
                 Assert(gm.ConsecutiveDeaths == 1, $"Player death increments ConsecutiveDeaths ({gm.ConsecutiveDeaths})");
                 gm.RetryRun();
                 Assert(diff.CurrentTier == DifficultyTier.Struggling &&
-                       worldGen.TotalZombiesSpawned == 3 &&
+                       Mathf.Approximately(diff.DifficultyIndex, 0.05f) &&
+                       worldGen.TotalZombiesSpawned == 6 &&
+                       worldGen.TotalZombiesSpawned < preDeathZ &&
                        gm.BandageCount == 2 &&
                        gm.MedkitCount == 1,
-                    $"Death Decay steps down Balanced->Struggling on Retry with Sector 1 aid (Tier={diff.CurrentTier}, Z={worldGen.TotalZombiesSpawned}, B={gm.BandageCount}, M={gm.MedkitCount})");
+                    $"Death Decay lowers D ({preDeathD:F2}->{diff.DifficultyIndex:F2}) & zombies ({preDeathZ}->{worldGen.TotalZombiesSpawned}) with Sector 1 aid (Tier={diff.CurrentTier}, B={gm.BandageCount}, M={gm.MedkitCount})");
 
-                diff.UpdateProfile(DifficultyTier.PerformingWell);
+                diff.UpdateProfile(DifficultyTier.PerformingWell); // D = 0.85f
                 gm.RecordPlayerDeath();
-                gm.RetryRun();
-                Assert(diff.CurrentTier == DifficultyTier.Balanced,
-                    $"Death Decay steps down PerformingWell->Balanced on Retry (Tier={diff.CurrentTier})");
+                gm.RetryRun(); // D = 0.70f (still PerformingWell by hysteresis >= 0.62, but fewer zombies)
+                Assert(Mathf.Approximately(diff.DifficultyIndex, 0.70f) && worldGen.TotalZombiesSpawned == 20,
+                    $"First death from PerformingWell lowers D (0.85->{diff.DifficultyIndex:F2}) and zombie count (23->{worldGen.TotalZombiesSpawned})");
+                gm.RecordPlayerDeath();
+                gm.RetryRun(); // D = 0.55f (< 0.62 -> Balanced)
+                Assert(diff.CurrentTier == DifficultyTier.Balanced && Mathf.Approximately(diff.DifficultyIndex, 0.55f),
+                    $"Second death crosses hysteresis into Balanced (D={diff.DifficultyIndex:F2}, Tier={diff.CurrentTier})");
                 gm.CompleteLevel();
                 Assert(gm.ConsecutiveDeaths == 0, "CompleteLevel resets ConsecutiveDeaths to 0");
 
@@ -1710,21 +1753,410 @@ namespace DeadDepths.Editor
                 Assert(strMud == 3 && pwMud == 8 && pwGuards > strGuards,
                     $"Spatial DDA active: MudPatches (Str={strMud}, PW={pwMud}) & ObjectiveGuards (Str={strGuards}, PW={pwGuards})");
 
-                gm.RetryRun(); // Starts Sector 1 Balanced
+                gm.RetryRun(); // Starts Sector 1 warm-up
+                DifficultyTier preCheatTier = diff.CurrentTier;
+                float preCheatD = diff.DifficultyIndex;
                 player = GameObject.FindGameObjectWithTag("Player");
                 playerCtrl = player.GetComponent<DeadDepthsPlayerController>();
                 playerCtrl.SetGodMode(true);
                 Assert(tracker.CheatOrDebugUsedThisLevel, "Enabling GodMode during active level marks CheatOrDebugUsedThisLevel");
                 gm.CompleteLevel();
-                Assert(diff.CurrentTier == DifficultyTier.Balanced,
-                    $"Debug/GodMode guard prevents CompleteLevel from overwriting DDA tier (kept {diff.CurrentTier})");
+                Assert(diff.CurrentTier == preCheatTier && Mathf.Approximately(diff.DifficultyIndex, preCheatD),
+                    $"Debug/GodMode guard prevents CompleteLevel from overwriting DDA state (kept {diff.CurrentTier}, D={diff.DifficultyIndex:F2})");
                 gm.ProceedToNextLevel(); // Sector 2 with IsGodMode still enabled from Sector 1
                 Assert(playerCtrl.IsGodMode && tracker.CheatOrDebugUsedThisLevel,
                     "Carrying active GodMode into Sector 2 keeps CheatOrDebugUsedThisLevel marked");
                 gm.CompleteLevel();
-                Assert(diff.CurrentTier == DifficultyTier.Balanced,
-                    $"Carrying active GodMode into Sector 2 still prevents CompleteLevel from overwriting DDA tier (kept {diff.CurrentTier})");
+                Assert(diff.CurrentTier == preCheatTier && Mathf.Approximately(diff.DifficultyIndex, preCheatD),
+                    $"Carrying active GodMode into Sector 2 still prevents CompleteLevel from overwriting DDA state (kept {diff.CurrentTier}, D={diff.DifficultyIndex:F2})");
                 playerCtrl.SetGodMode(false);
+                gm.RetryRun();
+
+                // 28g. Continuous DDA Suite: EMA Smoothing + Step Clamp, Hysteresis, Continuous Scaling & Spawn Proximity
+                diff.ResetToInitialDifficulty();
+                Assert(Mathf.Approximately(diff.DifficultyIndex, 0.20f),
+                    $"ResetToInitialDifficulty sets D=0.20 (actual={diff.DifficultyIndex:F2})");
+
+                diff.ApplyPerformanceEvaluation(1.0f); // raw delta +0.36 -> clamped to +0.25 -> 0.45
+                Assert(Mathf.Approximately(diff.DifficultyIndex, 0.45f) && diff.CurrentTier == DifficultyTier.Balanced,
+                    $"EMA step 1 clamps upward jump to +0.25 (D={diff.DifficultyIndex:F4}, Tier={diff.CurrentTier})");
+
+                diff.ApplyPerformanceEvaluation(1.0f); // delta (1.0-0.45)*0.45 = +0.2475 -> 0.6975
+                Assert(Mathf.Approximately(diff.DifficultyIndex, 0.6975f) && diff.CurrentTier == DifficultyTier.PerformingWell,
+                    $"EMA step 2 smooths cleanly below cap (D={diff.DifficultyIndex:F4}, Tier={diff.CurrentTier})");
+
+                diff.ApplyPerformanceEvaluation(0.0f); // raw delta -0.313875 -> clamped to -0.25 -> 0.4475
+                Assert(Mathf.Approximately(diff.DifficultyIndex, 0.4475f) && diff.CurrentTier == DifficultyTier.Balanced,
+                    $"EMA step 3 clamps downward drop to -0.25 (D={diff.DifficultyIndex:F4}, Tier={diff.CurrentTier})");
+
+                // Hysteresis anti-flicker verification
+                Assert(diff.EvaluateTierWithHysteresis(0.37f, DifficultyTier.Struggling) == DifficultyTier.Struggling &&
+                       diff.EvaluateTierWithHysteresis(0.40f, DifficultyTier.Struggling) == DifficultyTier.Balanced &&
+                       diff.EvaluateTierWithHysteresis(0.36f, DifficultyTier.Balanced) == DifficultyTier.Balanced &&
+                       diff.EvaluateTierWithHysteresis(0.33f, DifficultyTier.Balanced) == DifficultyTier.Struggling &&
+                       diff.EvaluateTierWithHysteresis(0.65f, DifficultyTier.Balanced) == DifficultyTier.Balanced &&
+                       diff.EvaluateTierWithHysteresis(0.68f, DifficultyTier.Balanced) == DifficultyTier.PerformingWell &&
+                       diff.EvaluateTierWithHysteresis(0.65f, DifficultyTier.PerformingWell) == DifficultyTier.PerformingWell &&
+                       diff.EvaluateTierWithHysteresis(0.61f, DifficultyTier.PerformingWell) == DifficultyTier.Balanced,
+                    "Tier hysteresis prevents oscillation inside [0.34..0.40] and [0.62..0.68] bands");
+
+                // Continuous interpolation & Pistol Ammo crate scaling
+                var profD0 = diff.BuildInterpolatedProfile(0.0f);
+                var profDMid = diff.BuildInterpolatedProfile(0.5f);
+                var profD1 = diff.BuildInterpolatedProfile(1.0f);
+                Assert(profD0.TotalZombies == 5 && profDMid.TotalZombies == 16 && profD1.TotalZombies == 26 &&
+                       Mathf.Approximately(profD0.ObjectiveGuardRatio, 0.20f) &&
+                       Mathf.Approximately(profD1.ObjectiveGuardRatio, 0.60f) &&
+                       profD0.MudPatchCount == 3 && profD1.MudPatchCount == 8 &&
+                       profD0.HealingSuppliesCount == 4 && profD1.HealingSuppliesCount == 1,
+                    $"Continuous interpolation scales all DDA dimensions smoothly (Z={profD0.TotalZombies}/{profDMid.TotalZombies}/{profD1.TotalZombies})");
+
+                int GetCratePistolAmmoForProfile(DifficultyController.LevelDifficultyProfile prof)
+                {
+                    bool pr = worldGen.MapConfig.UseRandomSeed;
+                    int ps = worldGen.MapConfig.Seed;
+                    worldGen.MapConfig.UseRandomSeed = false;
+                    worldGen.MapConfig.Seed = 4242;
+                    worldGen.GenerateWorld(1, prof);
+                    worldGen.MapConfig.UseRandomSeed = pr;
+                    worldGen.MapConfig.Seed = ps;
+                    var sc = GameObject.Find("SuppliesCrates")?.GetComponentInChildren<SuppliesCrate>();
+                    if (sc != null)
+                    {
+                        foreach (var li in sc.LootContents)
+                        {
+                            if (li.ItemName == "Pistol Ammo") return li.Quantity;
+                        }
+                    }
+                    return 0;
+                }
+                int ammoD0 = GetCratePistolAmmoForProfile(profD0);
+                int ammoD1 = GetCratePistolAmmoForProfile(profD1);
+                Assert(ammoD0 == 9 && ammoD1 == 6 && ammoD0 > ammoD1,
+                    $"Crate Pistol Ammo scales continuously with LootQualityFactor (D=0 -> {ammoD0}, D=1 -> {ammoD1})");
+
+                // Spawn proximity & early-path patrol distribution across 15 deterministic seeds at D=0.20
+                var warmProfile = diff.ResetToInitialDifficulty();
+                bool proximityOk = true;
+                string proximityDetail = "";
+                for (int psSeed = 7101; psSeed <= 7115; psSeed++)
+                {
+                    bool pr = worldGen.MapConfig.UseRandomSeed;
+                    int ps = worldGen.MapConfig.Seed;
+                    worldGen.MapConfig.UseRandomSeed = false;
+                    worldGen.MapConfig.Seed = psSeed;
+                    worldGen.GenerateWorld(1, warmProfile);
+                    worldGen.MapConfig.UseRandomSeed = pr;
+                    worldGen.MapConfig.Seed = ps;
+
+                    var hordeProx = GameObject.Find("ZombieHorde");
+                    float minZDist = float.MaxValue;
+                    int earlyCount = 0;
+                    if (hordeProx != null)
+                    {
+                        foreach (var z in hordeProx.GetComponentsInChildren<ZombieController>())
+                        {
+                            float dStart = Vector3.Distance(z.transform.position, worldGen.PlayerSpawnPosition);
+                            if (dStart < minZDist) minZDist = dStart;
+                            if (dStart <= 32.0f) earlyCount++;
+                        }
+                    }
+                    if (minZDist < 9.5f || earlyCount < 1)
+                    {
+                        proximityOk = false;
+                        proximityDetail += $"[seed={psSeed} min={minZDist:F1}m early={earlyCount}] ";
+                    }
+                }
+                Assert(proximityOk, $"Zombies maintain safe spawn distance (>=10-13m) while placing early-path patrols (<=32m) across 15 seeds {proximityDetail}");
+
+                // End-to-end CompleteLevel -> PerformanceEvaluator -> EMA DifficultyIndex -> CompletionScreenUI -> ProceedToNextLevel & Death Decay Reserve Ammo
+                gm.RetryRun();
+                player = GameObject.FindGameObjectWithTag("Player");
+                playerCtrl = player.GetComponent<DeadDepthsPlayerController>();
+                tracker.StartNewLevel(100f, 100f, worldGen.TotalZombiesSpawned, 1);
+                tracker.RegisterEncounteredZombie();
+                tracker.RecordZombieKill();
+                elapsedField?.SetValue(tracker, 75f);
+                gm.CompleteLevel();
+                var compUi28 = UnityEngine.Object.FindAnyObjectByType<CompletionScreenUI>();
+                var ddaNextField = typeof(CompletionScreenUI).GetField("uguiDdaNext", BindingFlags.Instance | BindingFlags.NonPublic);
+                var ddaNextTxt = ddaNextField?.GetValue(compUi28) as TMPro.TMP_Text;
+                Assert(Mathf.Approximately(diff.DifficultyIndex, 0.45f) &&
+                       gm.LastEvaluatedTier == DifficultyTier.Balanced &&
+                       ddaNextTxt != null && ddaNextTxt.text.Contains("BALANCED") && ddaNextTxt.text.Contains("D=0.45"),
+                    $"CompleteLevel integrates PerformanceEvaluator -> EMA D=0.45 & updates CompletionScreenUI ({ddaNextTxt?.text})");
+                gm.ProceedToNextLevel();
+                Assert(gm.CurrentLevel == 2 && worldGen.TotalZombiesSpawned == 14,
+                    $"ProceedToNextLevel spawns continuous Sector 2 horde matching D=0.45 (actual={worldGen.TotalZombiesSpawned})");
+
+                // Death decay reserve ammo scaling (0.20 -> 0.05 gives 17 reserve, 0.05 -> 0.00 gives 18 reserve)
+                gm.RetryRun(); // Clean reset to D=0.20, 15 reserve
+                Assert(gm.PistolReserveAmmo == 15, $"Clean Sector 1 starts with 15 PistolReserveAmmo (actual={gm.PistolReserveAmmo})");
+                gm.RecordPlayerDeath();
+                gm.RetryRun(); // D=0.05 -> Lerp(18, 6, 0.05) = 17
+                Assert(Mathf.Approximately(diff.DifficultyIndex, 0.05f) && gm.PistolReserveAmmo == 17,
+                    $"1st death decay (D=0.05) scales Sector 1 PistolReserveAmmo to 17 (actual={gm.PistolReserveAmmo})");
+                gm.RecordPlayerDeath();
+                gm.RetryRun(); // D=0.00 -> Lerp(18, 6, 0.00) = 18
+                Assert(Mathf.Approximately(diff.DifficultyIndex, 0.00f) && gm.PistolReserveAmmo == 18 && worldGen.TotalZombiesSpawned == 5,
+                    $"2nd death decay floors D=0.00, scales PistolReserveAmmo to 18, and spawns floor 5 zombies (actual={gm.PistolReserveAmmo}, Z={worldGen.TotalZombiesSpawned})");
+                gm.RetryRun();
+
+                // 29. Machete & Tactical Pistol PZ-Style Suite
+                // 29a. Default deploy state, procedural blade winding & audio cues
+                player = GameObject.FindGameObjectWithTag("Player");
+                playerCtrl = player.GetComponent<DeadDepthsPlayerController>();
+                var wVis = player.GetComponent<DeadDepthsWeaponVisuals>();
+                var pAnimCheck = player.GetComponentInChildren<Animator>();
+                Assert(wVis != null, "Player prefab includes DeadDepthsWeaponVisuals component");
+                Assert(pAnimCheck != null && pAnimCheck.cullingMode == AnimatorCullingMode.AlwaysAnimate,
+                    "Player Animator uses AlwaysAnimate so PlayerAimIK OnAnimatorIK evaluates reliably");
+                if (wVis != null)
+                {
+                    wVis.EnsureBuilt();
+                    Assert(playerCtrl.ActiveWeapon == WeaponType.Machete &&
+                           wVis.IsPistolHolstered && !wVis.IsMacheteHolstered,
+                        $"Default deploy equips Machete in hand and holsters Pistol (Active={playerCtrl.ActiveWeapon}, PistolHolstered={wVis.IsPistolHolstered})");
+                }
+                Assert(AllTrianglesOutward(ProceduralGeometry.CreateMacheteBladeMesh()),
+                    "ProceduralGeometry.CreateMacheteBladeMesh() has valid outward normals and winding");
+
+                var audioWeapons = AudioManager.Instance ?? UnityEngine.Object.FindAnyObjectByType<AudioManager>();
+                Assert(audioWeapons != null &&
+                       audioWeapons.HasClipForCue(SfxCue.MacheteSlash) &&
+                       audioWeapons.HasClipForCue(SfxCue.PistolShot) &&
+                       audioWeapons.HasClipForCue(SfxCue.PistolReload) &&
+                       audioWeapons.HasClipForCue(SfxCue.PistolDryFire),
+                    "AudioManager resolves valid clips for MacheteSlash, PistolShot, PistolReload, and PistolDryFire");
+
+                // 29b. [Q] / ToggleWeapon swaps Machete <-> Pistol & holsters cleanly
+                playerCtrl.ToggleWeapon();
+                Assert(playerCtrl.ActiveWeapon == WeaponType.Pistol &&
+                       (wVis == null || (wVis.IsMacheteHolstered && !wVis.IsPistolHolstered)),
+                    "ToggleWeapon swaps cleanly to Tactical Pistol and holsters Machete");
+                playerCtrl.ToggleWeapon();
+                Assert(playerCtrl.ActiveWeapon == WeaponType.Machete &&
+                       (wVis == null || (wVis.IsPistolHolstered && !wVis.IsMacheteHolstered)),
+                    "ToggleWeapon swaps cleanly back to Machete and holsters Pistol");
+
+                // 29c. Machete stamina cost, MaxHitcount = 2 standing priority, no Punch trigger, and fatigued fallback
+                gm.RetryRun();
+                player = GameObject.FindGameObjectWithTag("Player");
+                playerCtrl = player.GetComponent<DeadDepthsPlayerController>();
+                var pAnim29 = player.GetComponentInChildren<Animator>();
+
+                // Generate a cluster with plenty of zombies so we have >= 4 live zombies
+                worldGen.GenerateWorld(3, diff.DdaConfig.PerformingWell);
+                player = GameObject.FindGameObjectWithTag("Player");
+                playerCtrl = player.GetComponent<DeadDepthsPlayerController>();
+                pAnim29 = player.GetComponentInChildren<Animator>();
+                var horde29 = GameObject.Find("ZombieHorde");
+                var zList29 = horde29 != null ? horde29.GetComponentsInChildren<ZombieController>() : Array.Empty<ZombieController>();
+
+                var arenaOrigin = new Vector3(260f, 0.05f, 260f);
+                player.transform.position = arenaOrigin;
+                player.transform.rotation = Quaternion.LookRotation(Vector3.forward);
+
+                var testZombies29 = new System.Collections.Generic.List<ZombieController>();
+                foreach (var z in zList29)
+                {
+                    if (z != null && !z.IsDead)
+                    {
+                        if (z.Agent != null) z.Agent.enabled = false;
+                        z.InitializeArchetype(ZombieArchetype.Walker);
+                        testZombies29.Add(z);
+                        if (testZombies29.Count >= 4) break;
+                    }
+                }
+                Assert(testZombies29.Count >= 4, $"Prepared {testZombies29.Count} live Walkers for Weapon Suite");
+
+                if (testZombies29.Count >= 4)
+                {
+                    testZombies29[0].transform.position = arenaOrigin + Vector3.forward * 1.0f;
+                    testZombies29[1].transform.position = arenaOrigin + Vector3.forward * 1.5f;
+                    testZombies29[2].transform.position = arenaOrigin + Vector3.forward * 2.0f;
+                    testZombies29[3].transform.position = arenaOrigin + Vector3.back * 28.0f;
+                    Physics.SyncTransforms();
+
+                    float stamPreSlash = playerCtrl.CurrentStamina;
+                    playerCtrl.ExecuteMacheteAttack(false);
+
+                    int hitCount3 = 0;
+                    if (testZombies29[0].CurrentHealth < 80f) hitCount3++;
+                    if (testZombies29[1].CurrentHealth < 80f) hitCount3++;
+                    if (testZombies29[2].CurrentHealth < 80f) hitCount3++;
+
+                    Assert(Mathf.Approximately(playerCtrl.CurrentStamina, stamPreSlash - playerCtrl.PlayerConfig.MacheteStaminaCost),
+                        $"Machete slash consumes {playerCtrl.PlayerConfig.MacheteStaminaCost} stamina ({stamPreSlash} -> {playerCtrl.CurrentStamina})");
+                    Assert(playerCtrl.IsMacheteSlashing && !playerCtrl.IsPunchingAnimActive,
+                        "Machete attack drives procedural IK slash state without triggering Punch animation");
+                    Assert(hitCount3 == 2 && testZombies29[0].CurrentHealth < 80f && testZombies29[1].CurrentHealth < 80f && Mathf.Approximately(testZombies29[2].CurrentHealth, 80f),
+                        $"Machete slash enforces MaxHitcount = 2 with closest standing priority (hits={hitCount3}, z3HP={testZombies29[2].CurrentHealth})");
+
+                    // Fatigued fallback when stamina < MacheteStaminaCost (3f < 8f)
+                    var stamProp = typeof(DeadDepthsPlayerController).GetProperty("CurrentStamina");
+                    stamProp?.SetValue(playerCtrl, 3.0f);
+                    float z2HpBeforeFatigued = testZombies29[2].CurrentHealth;
+                    testZombies29[0].transform.position = arenaOrigin + Vector3.right * 30f;
+                    testZombies29[1].transform.position = arenaOrigin + Vector3.right * 32f;
+                    testZombies29[2].transform.position = arenaOrigin + Vector3.forward * 1.2f;
+                    Physics.SyncTransforms();
+
+                    playerCtrl.ExecuteMacheteAttack(false);
+                    float fatiguedDmgDealt = z2HpBeforeFatigued - testZombies29[2].CurrentHealth;
+                    Assert(fatiguedDmgDealt > 0f && Mathf.Approximately(playerCtrl.CurrentStamina, 0f),
+                        $"Machete fatigued fallback (<8 stamina) still swings without lockout (dmg={fatiguedDmgDealt:F1}, stam={playerCtrl.CurrentStamina})");
+                }
+
+                // 29d. Tactical Pistol: 15/15 mag, RMB aim stabilization & Aim Outline, 14m shot, 22m noise aggro, [R] reload, 0/0 DryFire
+                playerCtrl.ResetStateForLevel();
+                playerCtrl.SwitchWeapon(WeaponType.Pistol);
+                Assert(gm.PistolMagAmmo == 15 && gm.PistolReserveAmmo == 15,
+                    $"Pistol starts with 15 / 15 ammo (actual={gm.PistolMagAmmo}/{gm.PistolReserveAmmo})");
+
+                if (testZombies29.Count >= 4)
+                {
+                    var farTarget = testZombies29[0];
+                    var nearNoiseZ = testZombies29[1];
+                    var outOfNoiseZ = testZombies29[2];
+                    var dryFireCheckZ = testZombies29[3];
+
+                    farTarget.InitializeArchetype(ZombieArchetype.Walker);
+                    nearNoiseZ.InitializeArchetype(ZombieArchetype.Walker);
+                    outOfNoiseZ.InitializeArchetype(ZombieArchetype.Walker);
+                    dryFireCheckZ.InitializeArchetype(ZombieArchetype.Walker);
+
+                    player.transform.position = arenaOrigin;
+                    farTarget.transform.position = arenaOrigin + Vector3.forward * 14.0f;
+                    nearNoiseZ.transform.position = arenaOrigin + Vector3.right * 18.0f; // within 22m noise radius
+                    outOfNoiseZ.transform.position = arenaOrigin + Vector3.left * 28.0f; // outside 22m noise radius
+                    dryFireCheckZ.transform.position = arenaOrigin + Vector3.back * 28.0f;
+                    Physics.SyncTransforms();
+
+                    // Hold RMB Aim -> Aim Outline + Aim Stabilization cone tightening
+                    playerCtrl.SetAimStateForTest(true, farTarget.transform.position + Vector3.up * 0.9f);
+                    float spreadInit = playerCtrl.CurrentPistolSpreadDeg;
+                    playerCtrl.UpdateWeaponState(0.18f);
+                    playerCtrl.UpdateWeaponState(0.20f);
+                    Assert(playerCtrl.AimStabilizeRatio >= 0.99f &&
+                           playerCtrl.CurrentPistolSpreadDeg < spreadInit &&
+                           playerCtrl.CurrentPistolSpreadDeg <= 0.65f,
+                        $"Hold RMB tightens Pistol aim stabilization cone ({spreadInit:F2}deg -> {playerCtrl.CurrentPistolSpreadDeg:F2}deg)");
+                    Assert(playerCtrl.CurrentAimedZombie == farTarget && farTarget.IsAimOutlined,
+                        "Aim Outline highlights targeted zombie in Pistol line of fire");
+
+                    // Point-blank behind-player guard: zombie 0.40m behind player must NOT be hit by forward shot
+                    var behindZ = testZombies29[3];
+                    behindZ.InitializeArchetype(ZombieArchetype.Walker);
+                    behindZ.transform.position = arenaOrigin - Vector3.forward * 0.40f;
+                    Physics.SyncTransforms();
+                    float behindHpPre = behindZ.CurrentHealth;
+
+                    // Fire at 14m zombie
+                    float farHpPre = farTarget.CurrentHealth;
+                    bool shotOk = playerCtrl.ExecutePistolShot(false, 0f);
+                    Assert(shotOk && gm.PistolMagAmmo == 14 && farTarget.CurrentHealth < farHpPre &&
+                           Mathf.Approximately(behindZ.CurrentHealth, behindHpPre),
+                        $"Pistol shot consumes 1 round, hits zombie at 14m ({farHpPre}->{farTarget.CurrentHealth}), and ignores zombie behind player ({behindHpPre}->{behindZ.CurrentHealth})");
+                    behindZ.transform.position = arenaOrigin + Vector3.back * 28.0f;
+                    Assert(nearNoiseZ.CurrentState == ZombieState.Search && outOfNoiseZ.CurrentState == ZombieState.IdlePatrol,
+                        $"Pistol gunshot alerts idle zombie within 22m to Search ({nearNoiseZ.CurrentState}) while 28m stays IdlePatrol ({outOfNoiseZ.CurrentState})");
+
+                    // Shoot Breakable_Barricade (must initialize positive HP in EditMode too)
+                    var blockerList29 = GameObject.Find("BlockingObjects")?.GetComponentsInChildren<BlockingObject>();
+                    BlockingObject breakableBarricade = null;
+                    if (blockerList29 != null)
+                    {
+                        foreach (var b in blockerList29)
+                        {
+                            if (b != null && b.IsBreakable && !b.IsDestroyed) { breakableBarricade = b; break; }
+                        }
+                    }
+                    if (breakableBarricade != null)
+                    {
+                        Vector3 bPos = breakableBarricade.transform.position;
+                        player.transform.position = new Vector3(bPos.x, 0.05f, bPos.z - 2.2f);
+                        player.transform.rotation = Quaternion.LookRotation(Vector3.forward);
+                        playerCtrl.SetAimStateForTest(true, new Vector3(bPos.x, 0.95f, bPos.z));
+                        Physics.SyncTransforms();
+                        playerCtrl.ExecutePistolShot(false, 0f);
+                        Assert(breakableBarricade.CurrentHealth > 0f &&
+                               breakableBarricade.CurrentHealth < breakableBarricade.BlockerConfig.MaxHealth,
+                            $"Pistol shot damages Breakable_Barricade cleanly ({breakableBarricade.BlockerConfig.MaxHealth} -> {breakableBarricade.CurrentHealth})");
+                    }
+
+                    // [R] Reload refills magazine from reserve
+                    int magBeforeReload = gm.PistolMagAmmo;
+                    int resBeforeReload = gm.PistolReserveAmmo;
+                    bool reloadStarted = playerCtrl.TryReloadPistol();
+                    Assert(reloadStarted && playerCtrl.IsReloadingPistol, "TryReloadPistol initiates timed reload");
+                    playerCtrl.UpdateWeaponState(playerCtrl.PlayerConfig.PistolReloadDuration + 0.05f);
+                    Assert(!playerCtrl.IsReloadingPistol &&
+                           gm.PistolMagAmmo == gm.PistolMagazineSize &&
+                           gm.PistolReserveAmmo == resBeforeReload - (gm.PistolMagazineSize - magBeforeReload),
+                        $"Pistol reload completes cleanly (mag={gm.PistolMagAmmo}, reserve={resBeforeReload}->{gm.PistolReserveAmmo})");
+
+                    // 0/0 DryFire: click only, no melee whip, no auto-switch
+                    playerCtrl.SetAimStateForTest(false, Vector3.zero);
+                    gm.SetPistolAmmoForTest(0, 0);
+                    player.transform.position = arenaOrigin;
+                    player.transform.rotation = Quaternion.LookRotation(Vector3.forward);
+                    dryFireCheckZ.transform.position = arenaOrigin + Vector3.forward * 1.1f;
+                    Physics.SyncTransforms();
+
+                    bool dryFireEventFired = false;
+                    void HandleDryFire() => dryFireEventFired = true;
+                    playerCtrl.OnPistolDryFireExecuted += HandleDryFire;
+                    float dryCheckHpPre = dryFireCheckZ.CurrentHealth;
+                    bool firedEmpty = playerCtrl.ExecutePistolShot(false, 0f);
+                    playerCtrl.OnPistolDryFireExecuted -= HandleDryFire;
+
+                    Assert(!firedEmpty && dryFireEventFired &&
+                           playerCtrl.ActiveWeapon == WeaponType.Pistol &&
+                           Mathf.Approximately(dryFireCheckZ.CurrentHealth, dryCheckHpPre),
+                        "0/0 Pistol fire triggers DryFire click only without melee whip or auto-switching to Machete");
+                }
+
+                // 29e. SuppliesCrate Pistol Ammo loot (DDA-clean) & GameplayHUDCanvas WeaponCard sync
+                gm.RetryRun();
+                player = GameObject.FindGameObjectWithTag("Player");
+                playerCtrl = player.GetComponent<DeadDepthsPlayerController>();
+                float ddaResPre = tracker.ResourcesConsumed;
+                int reservePreCrate = gm.PistolReserveAmmo;
+                var ammoCrate = GameObject.Find("SuppliesCrates")?.GetComponentInChildren<SuppliesCrate>();
+                if (ammoCrate != null)
+                {
+                    ammoCrate.ConfigureLoot(new System.Collections.Generic.List<CrateLootItem>
+                    {
+                        new CrateLootItem("Pistol Ammo", 8, false)
+                    });
+                    player.transform.position = ammoCrate.transform.position;
+                    ammoCrate.StartInteraction(player.transform);
+                    ammoCrate.UpdateInteraction(ammoCrate.CrateConfig.OpenDuration + 0.1f);
+                    Assert(gm.PistolReserveAmmo == reservePreCrate + 8 &&
+                           Mathf.Approximately(tracker.ResourcesConsumed, ddaResPre),
+                        $"SuppliesCrate Pistol Ammo adds reserve ({reservePreCrate}->{gm.PistolReserveAmmo}) without inflating DDA ResourcesConsumed ({ddaResPre})");
+                }
+
+                var hudForWeaponTest = UnityEngine.Object.FindAnyObjectByType<GameplayHUDCanvas>();
+                if (hudForWeaponTest != null)
+                {
+                    hudForWeaponTest.SyncWeaponCardNow();
+                    var wNameTxt = hudForWeaponTest.transform.Find("GameplayHUDRoot/WeaponCard/WeaponName")?.GetComponent<TMPro.TMP_Text>();
+                    var wAmmoTxt = hudForWeaponTest.transform.Find("GameplayHUDRoot/WeaponCard/WeaponAmmo")?.GetComponent<TMPro.TMP_Text>();
+                    Assert(wNameTxt != null && wNameTxt.text.Contains("MACHETE") &&
+                           wAmmoTxt != null && wAmmoTxt.text == "STAMINA MELEE",
+                        $"WeaponCard HUD displays Machete state ({wNameTxt?.text} / {wAmmoTxt?.text})");
+
+                    playerCtrl.SwitchWeapon(WeaponType.Pistol);
+                    gm.SetPistolAmmoForTest(12, 18);
+                    hudForWeaponTest.SyncWeaponCardNow();
+                    wNameTxt?.ForceMeshUpdate();
+                    Assert(wNameTxt != null && wNameTxt.text.Contains("PISTOL") &&
+                           wNameTxt.textInfo.lineCount <= 1 &&
+                           wAmmoTxt != null && wAmmoTxt.text == "12 / 18",
+                        $"WeaponCard HUD displays Tactical Pistol state on 1 line ({wNameTxt?.text} lines={wNameTxt?.textInfo.lineCount} / {wAmmoTxt?.text})");
+                }
                 gm.RetryRun();
 
                 Debug.Log($"\n===========================================");

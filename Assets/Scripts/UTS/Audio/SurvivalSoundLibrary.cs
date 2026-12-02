@@ -3,7 +3,7 @@ using UnityEngine;
 
 namespace UTS.Audio
 {
-    public enum SfxCue { FootConcrete,FootGrass,FootWood,FootCarpet,PunchHit,BodyFall,PunchSwing,Pickup,Flashlight,Creak,ZombieGroan,ZombieAttack,ZombieDeath,PlayerHurt,PlayerDeath,Wind,Tension,UI,InventoryFull,ExtractionTick,ExtractionSuccess,Heartbeat }
+    public enum SfxCue { FootConcrete,FootGrass,FootWood,FootCarpet,PunchHit,BodyFall,PunchSwing,Pickup,Flashlight,Creak,ZombieGroan,ZombieAttack,ZombieDeath,PlayerHurt,PlayerDeath,Wind,Tension,UI,InventoryFull,ExtractionTick,ExtractionSuccess,Heartbeat,MacheteSlash,PistolShot,PistolReload,PistolDryFire }
     [CreateAssetMenu(menuName="ZombieUnity/Survival Sound Library")]
     public sealed class SurvivalSoundLibrary : ScriptableObject
     {

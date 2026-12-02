@@ -33,8 +33,17 @@ namespace DeadDepths.Interactive
         private MaterialPropertyBlock propBlock;
         private Color originalColor = Color.white;
 
+        private bool initialized = false;
+
         private void Awake()
         {
+            EnsureInitialized();
+        }
+
+        private void EnsureInitialized()
+        {
+            if (initialized) return;
+            initialized = true;
             if (blockerConfig == null) blockerConfig = new Config();
             if (blockerConfig.MaxHealth <= 0f) blockerConfig.MaxHealth = 50f;
 
@@ -53,6 +62,7 @@ namespace DeadDepths.Interactive
 
         public void ApplyDamage(float damage)
         {
+            EnsureInitialized();
             if (!blockerConfig.IsBreakable || IsDestroyed) return;
 
             CurrentHealth -= Mathf.Max(0f, damage);
@@ -107,7 +117,10 @@ namespace DeadDepths.Interactive
                 col.enabled = false;
             }
 
-            Destroy(gameObject, 0.1f);
+            if (Application.isPlaying)
+            {
+                Destroy(gameObject, 0.1f);
+            }
         }
     }
 }

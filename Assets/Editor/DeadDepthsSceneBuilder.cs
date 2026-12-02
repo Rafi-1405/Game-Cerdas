@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.IO;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -90,6 +91,7 @@ namespace DeadDepths.Editor
             var soundLib = AssetDatabase.LoadAssetAtPath<SurvivalSoundLibrary>("Assets/SurvivalUpgrade/Audio/SurvivalSoundLibrary.asset");
             if (soundLib != null)
             {
+                EnsureWeaponAudioCuesInLibrary(soundLib);
                 var audioSo = new SerializedObject(audioMgr);
                 var libProp = audioSo.FindProperty("soundLibrary");
                 if (libProp != null) libProp.objectReferenceValue = soundLib;
@@ -363,6 +365,15 @@ namespace DeadDepths.Editor
 
             root.AddComponent<DeadDepthsPlayerController>();
             root.AddComponent<DeadDepthsFlashlight>();
+
+            var visuals = root.AddComponent<DeadDepthsWeaponVisuals>();
+            var visSo = new SerializedObject(visuals);
+            var litProp = visSo.FindProperty("bundledLitShader");
+            if (litProp != null) litProp.objectReferenceValue = Shader.Find("Universal Render Pipeline/Lit");
+            var unlitProp = visSo.FindProperty("bundledUnlitShader");
+            if (unlitProp != null) unlitProp.objectReferenceValue = Shader.Find("Sprites/Default") ?? Shader.Find("Universal Render Pipeline/Unlit");
+            visSo.ApplyModifiedProperties();
+
             var reticle = root.AddComponent<DeadDepthsAimReticle>();
             var retSo = new SerializedObject(reticle);
             var retShaderProp = retSo.FindProperty("bundledLineShader");
@@ -385,6 +396,7 @@ namespace DeadDepths.Editor
                 var animCtrl = AssetDatabase.LoadAssetAtPath<RuntimeAnimatorController>("Assets/CharacterUpgrade/Controllers/Player.controller");
                 if (animCtrl != null) anim.runtimeAnimatorController = animCtrl;
                 anim.applyRootMotion = false;
+                anim.cullingMode = AnimatorCullingMode.AlwaysAnimate;
 
                 if (model.GetComponent<PlayerAimIK>() == null)
                 {
@@ -395,6 +407,62 @@ namespace DeadDepths.Editor
             var prefab = PrefabUtility.SaveAsPrefabAsset(root, prefabPath);
             Object.DestroyImmediate(root);
             return prefab;
+        }
+
+        private static void EnsureWeaponAudioCuesInLibrary(SurvivalSoundLibrary soundLib)
+        {
+            if (soundLib == null) return;
+
+            var list = soundLib.cues != null
+                ? new List<SurvivalSoundLibrary.CueSet>(soundLib.cues)
+                : new List<SurvivalSoundLibrary.CueSet>();
+
+            AudioClip slice1 = AssetDatabase.LoadAssetAtPath<AudioClip>("Assets/SurvivalUpgrade/Audio/PunchSwing/knifeSlice.ogg");
+            AudioClip slice2 = AssetDatabase.LoadAssetAtPath<AudioClip>("Assets/SurvivalUpgrade/Audio/PunchSwing/knifeSlice2.ogg");
+            AudioClip metalLatch = AssetDatabase.LoadAssetAtPath<AudioClip>("Assets/SurvivalUpgrade/Audio/Flashlight/metalLatch.ogg");
+            AudioClip metalClick = AssetDatabase.LoadAssetAtPath<AudioClip>("Assets/SurvivalUpgrade/Audio/Flashlight/metalClick.ogg");
+
+            UpsertCueSet(list, SfxCue.MacheteSlash, new[] { slice1, slice2 }, 0.45f, 0.08f, true);
+            UpsertCueSet(list, SfxCue.PistolReload, new[] { metalLatch }, 0.42f, 0.05f, true);
+            UpsertCueSet(list, SfxCue.PistolDryFire, new[] { metalClick }, 0.48f, 0.04f, true);
+            UpsertCueSet(list, SfxCue.PistolShot, System.Array.Empty<AudioClip>(), 0.68f, 0.06f, true);
+
+            soundLib.cues = list.ToArray();
+            EditorUtility.SetDirty(soundLib);
+            AssetDatabase.SaveAssets();
+        }
+
+        private static void UpsertCueSet(List<SurvivalSoundLibrary.CueSet> list, SfxCue cue, AudioClip[] clips, float vol, float pitchVar, bool spatial)
+        {
+            var validClips = new List<AudioClip>();
+            if (clips != null)
+            {
+                foreach (var c in clips)
+                {
+                    if (c != null) validClips.Add(c);
+                }
+            }
+
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i].cue == cue)
+                {
+                    list[i].clips = validClips.ToArray();
+                    list[i].volume = vol;
+                    list[i].pitchVariation = pitchVar;
+                    list[i].spatial = spatial;
+                    return;
+                }
+            }
+
+            list.Add(new SurvivalSoundLibrary.CueSet
+            {
+                cue = cue,
+                clips = validClips.ToArray(),
+                volume = vol,
+                pitchVariation = pitchVar,
+                spatial = spatial
+            });
         }
 
         private static GameObject CreateOrUpdateZombiePrefab()

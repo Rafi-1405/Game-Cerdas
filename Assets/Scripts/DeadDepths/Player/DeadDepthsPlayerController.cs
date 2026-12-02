@@ -1,8 +1,10 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.AI;
 using UnityEngine.EventSystems;
+using DeadDepths.AI;
 using DeadDepths.Audio;
 using DeadDepths.Core;
 using DeadDepths.Interactive;
@@ -77,6 +79,34 @@ namespace DeadDepths.Player
 
             [Header("Interaction Settings")]
             public float InteractionScanRadius = 2.4f;
+
+            [Header("Machete Melee Settings")]
+            public float MacheteRange = 2.45f;
+            public float MacheteDamage = 35f;
+            public float MacheteCooldown = 0.45f;
+            public float MacheteHitDelay = 0.11f;
+            public float MacheteSwingDuration = 0.28f;
+            public float MacheteArcAngle = 135f;
+            public float MacheteStaminaCost = 8f;
+            public int MacheteMaxHitCount = 2;
+            public float MacheteCritChance = 0.20f;
+            public float MacheteCritMultiplier = 1.65f;
+            public float MacheteFatiguedScale = 0.65f;
+
+            [Header("Tactical Pistol Settings")]
+            public float PistolDamage = 42f;
+            public float PistolRange = 22f;
+            public float PistolCooldown = 0.28f;
+            public float PistolSpreadHipDeg = 6.0f;
+            public float PistolSpreadAimInitDeg = 2.6f;
+            public float PistolSpreadAimSettledDeg = 0.6f;
+            public float PistolAimStabilizeDuration = 0.35f;
+            public float PistolMoveSpreadPenaltyDeg = 1.5f;
+            public float PistolNoiseRadius = 22f;
+            public float PistolReloadDuration = 1.35f;
+            public float PistolCritChance = 0.20f;
+            public float PistolCritMultiplier = 1.65f;
+            public float PistolKnockbackDist = 0.45f;
         }
         #endregion
 
@@ -110,6 +140,20 @@ namespace DeadDepths.Player
         public bool IsPunchingAnimActive =>
             animator != null && Application.isPlaying && animator.GetCurrentAnimatorStateInfo(0).IsName("Punch");
 
+        public WeaponType ActiveWeapon { get; private set; } = WeaponType.Machete;
+        public DeadDepthsWeaponVisuals WeaponVisuals => weaponVisuals;
+        public bool IsReloadingPistol { get; private set; }
+        public float PistolReloadProgress { get; private set; }
+        public float CurrentPistolSpreadDeg { get; private set; } = 6.0f;
+        public float AimStabilizeRatio { get; private set; }
+        public bool IsMacheteSlashing => macheteSlashTimer > 0f && activeMacheteSwingDuration > 0f;
+        public float MacheteSlashProgress => activeMacheteSwingDuration > 0f ? Mathf.Clamp01(1f - (macheteSlashTimer / activeMacheteSwingDuration)) : 0f;
+        public int CurrentMacheteComboStep { get; private set; }
+        public bool IsPistolHipFirePoseActive => Time.time < pistolHipFirePoseUntil;
+        public float PistolRecoilOffset { get; private set; }
+        public float PistolRecoilPitchDeg { get; private set; }
+        public ZombieController CurrentAimedZombie { get; private set; }
+
         private static readonly int HashSpeed = Animator.StringToHash("Speed");
         private static readonly int HashCrouching = Animator.StringToHash("Crouching");
         private static readonly int HashPunch = Animator.StringToHash("Punch");
@@ -123,6 +167,7 @@ namespace DeadDepths.Player
         private Camera cachedMainCamera;
         private readonly Collider[] crateOverlapBuffer = new Collider[32];
         private DeadDepthsFlashlight flashlight;
+        private DeadDepthsWeaponVisuals weaponVisuals;
         private float verticalVelocity = 0f;
         private float terrainMultiplier = 1.0f;
         private float nextPunchTime = 0f;
@@ -130,7 +175,17 @@ namespace DeadDepths.Player
         private SuppliesCrate activeTargetCrate;
         private bool isInteractingWithCrate = false;
         private Coroutine activePunchRoutine;
+        private Coroutine activeMacheteRoutine;
         private Coroutine activeHitstopRoutine;
+
+        // Weapon state
+        private float macheteSlashTimer = 0f;
+        private float activeMacheteSwingDuration = 0.28f;
+        private float pistolReloadTimer = 0f;
+        private float pistolHipFirePoseUntil = -10f;
+        private float aimStabilizeTimer = 0f;
+        private float recoilSpreadBloomDeg = 0f;
+        private float nextDryFireTime = 0f;
 
         // Aim state
         private bool aimInputHeld = false;
@@ -158,6 +213,10 @@ namespace DeadDepths.Player
         public event Action OnPunchExecuted;
         public event Action OnDodgeExecuted;
         public event Action<bool> OnGodModeChanged;
+        public event Action<WeaponType> OnWeaponSwapped;
+        public event Action OnMacheteAttackExecuted;
+        public event Action OnPistolShotExecuted;
+        public event Action OnPistolDryFireExecuted;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStatics()
@@ -173,6 +232,14 @@ namespace DeadDepths.Player
             charController = GetComponent<CharacterController>();
             animator = GetComponentInChildren<Animator>();
             flashlight = GetComponent<DeadDepthsFlashlight>();
+            weaponVisuals = GetComponent<DeadDepthsWeaponVisuals>();
+            if (weaponVisuals == null)
+            {
+                weaponVisuals = gameObject.AddComponent<DeadDepthsWeaponVisuals>();
+            }
+            weaponVisuals.EnsureBuilt();
+            weaponVisuals.SetActiveWeapon(ActiveWeapon);
+
             if (animator != null && animator.GetComponent<PlayerAimIK>() == null)
             {
                 animator.gameObject.AddComponent<PlayerAimIK>();
@@ -188,6 +255,7 @@ namespace DeadDepths.Player
 
             CurrentHealth = playerConfig.MaxHealth;
             CurrentStamina = playerConfig.MaxStamina;
+            CurrentPistolSpreadDeg = playerConfig.PistolSpreadHipDeg;
             LoadSettings();
         }
 
@@ -229,6 +297,32 @@ namespace DeadDepths.Player
             if (playerConfig.CritMultiplier <= 0f) playerConfig.CritMultiplier = 1.5f;
             if (playerConfig.HitstopDuration <= 0f) playerConfig.HitstopDuration = 0.035f;
             if (playerConfig.InteractionScanRadius <= 0f) playerConfig.InteractionScanRadius = 2.4f;
+
+            if (playerConfig.MacheteRange <= 0f) playerConfig.MacheteRange = 2.45f;
+            if (playerConfig.MacheteDamage <= 0f) playerConfig.MacheteDamage = 35f;
+            if (playerConfig.MacheteCooldown <= 0f) playerConfig.MacheteCooldown = 0.45f;
+            if (playerConfig.MacheteHitDelay <= 0f) playerConfig.MacheteHitDelay = 0.11f;
+            if (playerConfig.MacheteSwingDuration <= 0f) playerConfig.MacheteSwingDuration = 0.28f;
+            if (playerConfig.MacheteArcAngle <= 0f) playerConfig.MacheteArcAngle = 135f;
+            if (playerConfig.MacheteStaminaCost <= 0f) playerConfig.MacheteStaminaCost = 8f;
+            if (playerConfig.MacheteMaxHitCount <= 0) playerConfig.MacheteMaxHitCount = 2;
+            if (playerConfig.MacheteCritChance <= 0f) playerConfig.MacheteCritChance = 0.20f;
+            if (playerConfig.MacheteCritMultiplier <= 0f) playerConfig.MacheteCritMultiplier = 1.65f;
+            if (playerConfig.MacheteFatiguedScale <= 0f) playerConfig.MacheteFatiguedScale = 0.65f;
+
+            if (playerConfig.PistolDamage <= 0f) playerConfig.PistolDamage = 42f;
+            if (playerConfig.PistolRange <= 0f) playerConfig.PistolRange = 22f;
+            if (playerConfig.PistolCooldown <= 0f) playerConfig.PistolCooldown = 0.28f;
+            if (playerConfig.PistolSpreadHipDeg <= 0f) playerConfig.PistolSpreadHipDeg = 6.0f;
+            if (playerConfig.PistolSpreadAimInitDeg <= 0f) playerConfig.PistolSpreadAimInitDeg = 2.6f;
+            if (playerConfig.PistolSpreadAimSettledDeg <= 0f) playerConfig.PistolSpreadAimSettledDeg = 0.6f;
+            if (playerConfig.PistolAimStabilizeDuration <= 0f) playerConfig.PistolAimStabilizeDuration = 0.35f;
+            if (playerConfig.PistolMoveSpreadPenaltyDeg <= 0f) playerConfig.PistolMoveSpreadPenaltyDeg = 1.5f;
+            if (playerConfig.PistolNoiseRadius <= 0f) playerConfig.PistolNoiseRadius = 22f;
+            if (playerConfig.PistolReloadDuration <= 0f) playerConfig.PistolReloadDuration = 1.35f;
+            if (playerConfig.PistolCritChance <= 0f) playerConfig.PistolCritChance = 0.20f;
+            if (playerConfig.PistolCritMultiplier <= 0f) playerConfig.PistolCritMultiplier = 1.65f;
+            if (playerConfig.PistolKnockbackDist <= 0f) playerConfig.PistolKnockbackDist = 0.45f;
         }
 
         public void LoadSettings()
@@ -318,6 +412,7 @@ namespace DeadDepths.Player
             HandleLocomotion();
             HandleCrateInteraction();
             HandleStamina();
+            UpdateWeaponState(Time.deltaTime);
         }
 
         private void LateUpdate()
@@ -335,6 +430,11 @@ namespace DeadDepths.Player
             {
                 aimInputHeld = false;
                 IsAiming = false;
+                if (CurrentAimedZombie != null)
+                {
+                    CurrentAimedZombie.SetAimOutlined(false);
+                    CurrentAimedZombie = null;
+                }
             }
             IsSprinting = false;
             shiftWasHeld = false;
@@ -390,14 +490,33 @@ namespace DeadDepths.Player
                 TryTriggerDodge();
             }
 
-            // Punch Attack (Left Mouse, Space, or F)
+            // Weapon Swap [Q] (Machete <-> Tactical Pistol)
+            if (GetKeyDown(Key.Q) && !IsDodging && !isInteractingWithCrate)
+            {
+                ToggleWeapon();
+            }
+
+            // Pistol Reload [R]
+            if (GetKeyDown(Key.R) && !IsDodging && !isInteractingWithCrate)
+            {
+                TryReloadPistol();
+            }
+
+            // Attack Input (Left Mouse, Space, or F): Machete Slash or Tactical Pistol Shot
             bool lmbPressed = GetMouseButtonDown(0) && !IsPointerOverBlockingUI();
-            bool keyPunchPressed = GetKeyDown(Key.Space) || GetKeyDown(Key.F);
-            if (lmbPressed || keyPunchPressed)
+            bool keyAttackPressed = GetKeyDown(Key.Space) || GetKeyDown(Key.F);
+            if (lmbPressed || keyAttackPressed)
             {
                 if (Time.time >= nextPunchTime && !isInteractingWithCrate && !IsDodging)
                 {
-                    ExecutePunch(lmbPressed);
+                    if (ActiveWeapon == WeaponType.Pistol)
+                    {
+                        ExecutePistolShot(lmbPressed);
+                    }
+                    else
+                    {
+                        ExecuteMacheteAttack(lmbPressed);
+                    }
                 }
             }
         }
@@ -479,6 +598,7 @@ namespace DeadDepths.Player
                     transform.rotation = Quaternion.LookRotation(LastValidAimDir);
                 }
             }
+            UpdateWeaponState(0f);
         }
 
         private void HandleShiftDodgeSprintInput()
@@ -518,12 +638,21 @@ namespace DeadDepths.Player
             if (Time.unscaledTime < nextDodgeTime) return false;
             if (!IsGodMode && CurrentStamina < playerConfig.DodgeStaminaCost) return false;
 
-            // Cancel pending punch hit check if player dodges
+            // Cancel pending melee/reload state if player dodges
             if (activePunchRoutine != null)
             {
                 StopCoroutine(activePunchRoutine);
                 activePunchRoutine = null;
             }
+            if (activeMacheteRoutine != null)
+            {
+                StopCoroutine(activeMacheteRoutine);
+                activeMacheteRoutine = null;
+            }
+            macheteSlashTimer = 0f;
+            IsReloadingPistol = false;
+            PistolReloadProgress = 0f;
+            pistolReloadTimer = 0f;
             if (animator != null)
             {
                 animator.ResetTrigger(HashPunch);
@@ -714,11 +843,22 @@ namespace DeadDepths.Player
                 StopCoroutine(activePunchRoutine);
                 activePunchRoutine = null;
             }
+            if (activeMacheteRoutine != null)
+            {
+                StopCoroutine(activeMacheteRoutine);
+                activeMacheteRoutine = null;
+            }
             if (activeHitstopRoutine != null)
             {
                 StopCoroutine(activeHitstopRoutine);
                 activeHitstopRoutine = null;
                 Time.timeScale = 1f;
+            }
+
+            if (CurrentAimedZombie != null)
+            {
+                CurrentAimedZombie.SetAimOutlined(false);
+                CurrentAimedZombie = null;
             }
 
             var gm = GameManager.Instance;
@@ -741,6 +881,7 @@ namespace DeadDepths.Player
             nextDodgeTime = -10f;
             iframeRemaining = 0f;
             comboStep = 0;
+            CurrentMacheteComboStep = 0;
             lastPunchTriggerTime = -10f;
             pendingDamageMultiplier = 1.0f;
             pendingIsCrit = false;
@@ -753,6 +894,28 @@ namespace DeadDepths.Player
             lastValidAimDist = 4.0f;
             LastValidAimDir = transform.forward;
             LastValidAimPoint = transform.position + transform.forward * 4f + Vector3.up * 0.9f;
+
+            // Default equipped weapon on deploy is Machete with Pistol in hip holster
+            ActiveWeapon = WeaponType.Machete;
+            IsReloadingPistol = false;
+            PistolReloadProgress = 0f;
+            pistolReloadTimer = 0f;
+            macheteSlashTimer = 0f;
+            pistolHipFirePoseUntil = -10f;
+            aimStabilizeTimer = 0f;
+            AimStabilizeRatio = 0f;
+            recoilSpreadBloomDeg = 0f;
+            PistolRecoilOffset = 0f;
+            PistolRecoilPitchDeg = 0f;
+            CurrentPistolSpreadDeg = playerConfig.PistolSpreadHipDeg;
+
+            if (weaponVisuals == null) weaponVisuals = GetComponent<DeadDepthsWeaponVisuals>();
+            if (weaponVisuals != null)
+            {
+                weaponVisuals.EnsureBuilt();
+                weaponVisuals.SetActiveWeapon(WeaponType.Machete);
+            }
+            OnWeaponSwapped?.Invoke(ActiveWeapon);
 
             if (CrateProgressBarUI.Instance != null)
             {
@@ -1035,12 +1198,115 @@ namespace DeadDepths.Player
 
         private void ExecutePunch(bool orientToCursor = false)
         {
-            nextPunchTime = Time.time + playerConfig.PunchCooldown;
+            ExecuteMacheteAttack(orientToCursor);
+        }
+
+        public void ToggleWeapon()
+        {
+            SwitchWeapon(ActiveWeapon == WeaponType.Machete ? WeaponType.Pistol : WeaponType.Machete);
+        }
+
+        public void SwitchWeapon(WeaponType targetWeapon)
+        {
+            if (IsDead || ActiveWeapon == targetWeapon) return;
+
+            ActiveWeapon = targetWeapon;
+            IsReloadingPistol = false;
+            PistolReloadProgress = 0f;
+            pistolReloadTimer = 0f;
+            pistolHipFirePoseUntil = -10f;
+
+            if (activeMacheteRoutine != null)
+            {
+                StopCoroutine(activeMacheteRoutine);
+                activeMacheteRoutine = null;
+            }
+            macheteSlashTimer = 0f;
+
+            if (weaponVisuals == null) weaponVisuals = GetComponent<DeadDepthsWeaponVisuals>();
+            weaponVisuals?.SetActiveWeapon(ActiveWeapon);
+
+            if (Application.isPlaying)
+            {
+                AudioManager.Instance?.PlayCueScaled(SfxCue.PistolReload, transform.position, 0.50f, 1.35f);
+            }
+            OnWeaponSwapped?.Invoke(ActiveWeapon);
+        }
+
+        public bool TryReloadPistol()
+        {
+            if (IsDead || IsDodging || isInteractingWithCrate) return false;
+            if (ActiveWeapon != WeaponType.Pistol || IsReloadingPistol) return false;
+
+            var gm = GameManager.Instance;
+            if (gm == null || gm.PistolMagAmmo >= gm.PistolMagazineSize || gm.PistolReserveAmmo <= 0) return false;
+
+            IsReloadingPistol = true;
+            pistolReloadTimer = playerConfig.PistolReloadDuration;
+            PistolReloadProgress = 0f;
+
+            if (Application.isPlaying)
+            {
+                AudioManager.Instance?.PlayCue(SfxCue.PistolReload, transform.position);
+            }
+            return true;
+        }
+
+        public void UpdateWeaponState(float dt)
+        {
+            if (dt < 0f) dt = 0f;
+
+            if (macheteSlashTimer > 0f)
+            {
+                macheteSlashTimer = Mathf.Max(0f, macheteSlashTimer - dt);
+                if (macheteSlashTimer <= 0f)
+                {
+                    weaponVisuals?.SetSlashTrailActive(false);
+                }
+            }
+
+            if (IsReloadingPistol)
+            {
+                pistolReloadTimer = Mathf.Max(0f, pistolReloadTimer - dt);
+                float dur = Mathf.Max(0.1f, playerConfig.PistolReloadDuration);
+                PistolReloadProgress = Mathf.Clamp01(1f - (pistolReloadTimer / dur));
+                if (pistolReloadTimer <= 0f)
+                {
+                    IsReloadingPistol = false;
+                    PistolReloadProgress = 0f;
+                    GameManager.Instance?.FinishPistolReload();
+                }
+            }
+
+            PistolRecoilOffset = Mathf.MoveTowards(PistolRecoilOffset, 0f, dt * 0.45f);
+            PistolRecoilPitchDeg = Mathf.MoveTowards(PistolRecoilPitchDeg, 0f, dt * 65f);
+            recoilSpreadBloomDeg = Mathf.MoveTowards(recoilSpreadBloomDeg, 0f, dt * 8.0f);
+
+            if (IsAiming)
+            {
+                aimStabilizeTimer = Mathf.Min(playerConfig.PistolAimStabilizeDuration, aimStabilizeTimer + dt);
+                AimStabilizeRatio = Mathf.Clamp01(aimStabilizeTimer / Mathf.Max(0.05f, playerConfig.PistolAimStabilizeDuration));
+            }
+            else
+            {
+                aimStabilizeTimer = 0f;
+                AimStabilizeRatio = 0f;
+            }
+
+            float baseSpread = IsAiming
+                ? Mathf.Lerp(playerConfig.PistolSpreadAimInitDeg, playerConfig.PistolSpreadAimSettledDeg, AimStabilizeRatio)
+                : playerConfig.PistolSpreadHipDeg;
+            float movePenalty = CurrentSpeed > 0.25f ? playerConfig.PistolMoveSpreadPenaltyDeg : 0f;
+            CurrentPistolSpreadDeg = baseSpread + movePenalty + recoilSpreadBloomDeg;
+
+            UpdateAimOutlineTarget();
+        }
+
+        public void ExecuteMacheteAttack(bool orientToCursor = false)
+        {
             IsSprinting = false;
 
-            // CRITICAL: Orient toward cursor ONLY on LMB or when IsAiming == true;
-            // [F]/[Space] while un-aimed punches straight along transform.forward.
-            if (orientToCursor || IsAiming)
+            if (orientToCursor || (IsAiming && !testAimOverrideActive))
             {
                 UpdateCursorAimPoint();
                 if (LastValidAimDir.sqrMagnitude > 0.001f)
@@ -1049,7 +1315,19 @@ namespace DeadDepths.Player
                 }
             }
 
-            // 3-Hit Combo progression
+            bool isFatigued = false;
+            if (!IsGodMode)
+            {
+                isFatigued = CurrentStamina < playerConfig.MacheteStaminaCost;
+                CurrentStamina = Mathf.Max(0f, CurrentStamina - playerConfig.MacheteStaminaCost);
+                OnStaminaChanged?.Invoke(CurrentStamina, playerConfig.MaxStamina);
+            }
+
+            float fatigueCooldownScale = isFatigued ? 1.35f : 1.0f;
+            float fatigueDamageScale = isFatigued ? playerConfig.MacheteFatiguedScale : 1.0f;
+            nextPunchTime = Time.time + (playerConfig.MacheteCooldown * fatigueCooldownScale);
+
+            // 3-Hit Procedural Slash Combo progression
             if (Time.time - lastPunchTriggerTime <= playerConfig.ComboResetWindow)
             {
                 comboStep = (comboStep + 1) % 3;
@@ -1059,52 +1337,370 @@ namespace DeadDepths.Player
                 comboStep = 0;
             }
             lastPunchTriggerTime = Time.time;
+            CurrentMacheteComboStep = comboStep;
 
             bool isFinisher = comboStep == 2;
-            bool isCrit = UnityEngine.Random.value < playerConfig.CritChance;
-            pendingDamageMultiplier = (isFinisher ? playerConfig.ComboFinisherMultiplier : 1.0f) *
-                                      (isCrit ? playerConfig.CritMultiplier : 1.0f);
+            bool isCrit = UnityEngine.Random.value < playerConfig.MacheteCritChance;
+            pendingDamageMultiplier = fatigueDamageScale *
+                                      (isFinisher ? playerConfig.ComboFinisherMultiplier : 1.0f) *
+                                      (isCrit ? playerConfig.MacheteCritMultiplier : 1.0f);
             pendingIsCrit = isCrit;
 
-            if (animator != null)
-            {
-                if (Application.isPlaying && animator.GetCurrentAnimatorStateInfo(0).IsName("Punch"))
-                {
-                    animator.ResetTrigger(HashPunch);
-                    animator.CrossFadeInFixedTime("Punch", 0.05f, 0, 0f);
-                }
-                else
-                {
-                    animator.SetTrigger(HashPunch);
-                }
-            }
+            activeMacheteSwingDuration = playerConfig.MacheteSwingDuration * fatigueCooldownScale;
+            macheteSlashTimer = activeMacheteSwingDuration;
 
             if (AudioManager.Instance != null)
             {
-                AudioManager.Instance.PlayCueScaled(SfxCue.PunchSwing, transform.position, 1f, isFinisher ? 0.88f : 1.0f);
+                AudioManager.Instance.PlayCueScaled(SfxCue.MacheteSlash, transform.position, 1f, isFinisher ? 0.90f : (isFatigued ? 0.82f : 1.05f));
             }
-            CombatVfxManager.Instance?.PlayPunchSwing(transform.position, transform.forward, isFinisher);
+            CombatVfxManager.Instance?.PlayMacheteSlashBurst(transform.position, transform.forward, isFinisher, comboStep == 1);
 
+            OnMacheteAttackExecuted?.Invoke();
             OnPunchExecuted?.Invoke();
 
-            if (playerConfig.PunchHitDelay > 0f && Application.isPlaying)
+            if (playerConfig.MacheteHitDelay > 0f && Application.isPlaying)
             {
-                if (activePunchRoutine != null) StopCoroutine(activePunchRoutine);
-                activePunchRoutine = StartCoroutine(ExecutePunchHitRoutine(pendingDamageMultiplier, pendingIsCrit));
+                if (activeMacheteRoutine != null) StopCoroutine(activeMacheteRoutine);
+                activeMacheteRoutine = StartCoroutine(ExecuteMacheteHitRoutine(pendingDamageMultiplier, pendingIsCrit));
             }
             else
             {
-                PerformPunchHitDetectionInternal(pendingDamageMultiplier, pendingIsCrit);
+                PerformMacheteHitDetectionInternal(pendingDamageMultiplier, pendingIsCrit);
             }
         }
 
-        private IEnumerator ExecutePunchHitRoutine(float damageMult, bool isCrit)
+        private IEnumerator ExecuteMacheteHitRoutine(float damageMult, bool isCrit)
         {
-            yield return new WaitForSeconds(playerConfig.PunchHitDelay);
-            activePunchRoutine = null;
+            yield return new WaitForSeconds(playerConfig.MacheteHitDelay);
+            activeMacheteRoutine = null;
             if (!IsDead)
             {
-                PerformPunchHitDetectionInternal(damageMult, isCrit);
+                PerformMacheteHitDetectionInternal(damageMult, isCrit);
+            }
+        }
+
+        public void PerformMacheteHitDetection()
+        {
+            PerformMacheteHitDetectionInternal(1.0f, false);
+        }
+
+        private void PerformMacheteHitDetectionInternal(float damageMultiplier, bool isCrit)
+        {
+            float range = playerConfig.MacheteRange;
+            Vector3 hitCenter = transform.position + transform.forward * (range * 0.50f);
+            Collider[] hitCols = Physics.OverlapSphere(hitCenter, range, ~0, QueryTriggerInteraction.Ignore);
+            bool hitSomething = false;
+            var candidateZombies = new List<(ZombieController zombie, float dist, Vector3 hitPos)>();
+            var seenZombies = new HashSet<ZombieController>();
+            var hitBlockers = new HashSet<BlockingObject>();
+            Vector3 playerChest = transform.position + Vector3.up * 1.0f;
+
+            float dmg = playerConfig.MacheteDamage * Mathf.Max(0.1f, damageMultiplier);
+
+            foreach (var col in hitCols)
+            {
+                if (col == null || col.gameObject == gameObject || col.transform.IsChildOf(transform)) continue;
+
+                Vector3 toTarget = col.transform.position - transform.position;
+                toTarget.y = 0f;
+                float dist = toTarget.magnitude;
+                if (dist > range + 0.55f) continue;
+
+                Vector3 dirToTarget = dist > 0.001f ? toTarget / dist : transform.forward;
+                if (dist <= 0.95f || Vector3.Angle(transform.forward, dirToTarget) <= playerConfig.MacheteArcAngle * 0.5f)
+                {
+                    if (IsPunchOccludedByWall(playerChest, col.bounds.center, col)) continue;
+
+                    var zombie = col.GetComponentInParent<ZombieController>();
+                    if (zombie != null && !zombie.IsDead && seenZombies.Add(zombie))
+                    {
+                        candidateZombies.Add((zombie, dist, col.transform.position));
+                        continue;
+                    }
+
+                    var blocker = col.GetComponentInParent<BlockingObject>();
+                    if (blocker != null && blocker.IsBreakable && !blocker.IsDestroyed && hitBlockers.Add(blocker))
+                    {
+                        blocker.ApplyDamage(dmg);
+                        DamagePopupManager.Instance?.ShowDamage(blocker.transform.position + Vector3.up * 1.4f, Mathf.RoundToInt(dmg), false);
+                        hitSomething = true;
+                    }
+                }
+            }
+
+            // PZ Standing Priority: hit up to MaxHitCount (2) closest zombies in the slash arc
+            candidateZombies.Sort((a, b) => a.dist.CompareTo(b.dist));
+            int maxHits = Mathf.Max(1, playerConfig.MacheteMaxHitCount);
+            int hitsApplied = 0;
+            for (int i = 0; i < candidateZombies.Count && hitsApplied < maxHits; i++)
+            {
+                var entry = candidateZombies[i];
+                entry.zombie.TakeDamage(dmg, transform.position, 0.35f);
+                if (AudioManager.Instance != null) AudioManager.Instance.PlayCue(SfxCue.PunchHit, entry.hitPos);
+                CombatVfxManager.Instance?.PlayHitBlood(entry.hitPos, isCrit);
+                DamagePopupManager.Instance?.ShowDamage(entry.zombie.transform.position + Vector3.up * 2.0f, Mathf.RoundToInt(dmg), isCrit);
+                hitsApplied++;
+                hitSomething = true;
+            }
+
+            if (hitSomething)
+            {
+                if (IsometricCameraController.Instance != null)
+                {
+                    IsometricCameraController.Instance.TriggerShake(isCrit ? 0.30f : 0.20f, 0.16f);
+                }
+
+                if (Application.isPlaying && playerConfig.HitstopDuration > 0f && gameObject.activeInHierarchy)
+                {
+                    if (activeHitstopRoutine != null) StopCoroutine(activeHitstopRoutine);
+                    activeHitstopRoutine = StartCoroutine(HitstopRoutine(playerConfig.HitstopDuration));
+                }
+            }
+        }
+
+        public bool ExecutePistolShot(bool orientToCursor = false, float? forcedSpreadDeg = null)
+        {
+            if (IsDead || IsReloadingPistol) return false;
+
+            IsSprinting = false;
+            if (orientToCursor || (IsAiming && !testAimOverrideActive))
+            {
+                UpdateCursorAimPoint();
+                if (LastValidAimDir.sqrMagnitude > 0.001f)
+                {
+                    transform.rotation = Quaternion.LookRotation(LastValidAimDir);
+                }
+            }
+
+            var gm = GameManager.Instance;
+            if (gm != null && !gm.TryConsumePistolRound())
+            {
+                nextPunchTime = Time.time + 0.22f;
+                if (Time.unscaledTime >= nextDryFireTime)
+                {
+                    nextDryFireTime = Time.unscaledTime + 0.20f;
+                    AudioManager.Instance?.PlayCue(SfxCue.PistolDryFire, transform.position);
+                    string msg = gm.PistolReserveAmmo > 0 ? "EMPTY [R]" : "NO AMMO";
+                    DamagePopupManager.Instance?.ShowText(transform.position + Vector3.up * 2.05f, msg, new Color(1f, 0.35f, 0.30f));
+                }
+                OnPistolDryFireExecuted?.Invoke();
+                return false;
+            }
+
+            nextPunchTime = Time.time + playerConfig.PistolCooldown;
+            pistolHipFirePoseUntil = Time.time + 0.40f;
+            PistolRecoilOffset = 0.08f;
+            PistolRecoilPitchDeg = 12f;
+            recoilSpreadBloomDeg = Mathf.Min(4.5f, recoilSpreadBloomDeg + 2.2f);
+            weaponVisuals?.TriggerPistolShotVisuals();
+
+            Vector3 baseDir = (IsAiming || orientToCursor) ? LastValidAimDir : transform.forward;
+            baseDir.y = 0f;
+            if (baseDir.sqrMagnitude < 0.001f) baseDir = transform.forward;
+            baseDir.Normalize();
+
+            float spreadDeg = forcedSpreadDeg.HasValue ? Mathf.Max(0f, forcedSpreadDeg.Value) : CurrentPistolSpreadDeg;
+            float yawJitter = spreadDeg > 0.001f ? UnityEngine.Random.Range(-spreadDeg, spreadDeg) : 0f;
+            Vector3 shotDir = (Quaternion.Euler(0f, yawJitter, 0f) * baseDir).normalized;
+
+            Vector3 rayOrigin = transform.position + Vector3.up * 1.15f;
+            bool useModelMuzzle = weaponVisuals != null &&
+                                  weaponVisuals.MuzzlePoint != null &&
+                                  Application.isPlaying &&
+                                  Vector3.Dot(weaponVisuals.MuzzlePoint.forward, baseDir) > 0.65f;
+            Vector3 muzzlePos = useModelMuzzle
+                ? weaponVisuals.MuzzlePoint.position
+                : (transform.position + Vector3.up * 1.32f + baseDir * 0.55f);
+
+            Vector3 endPoint = rayOrigin + shotDir * playerConfig.PistolRange;
+
+            // Check point-blank zombie directly in front of player (never behind player or through walls)
+            ZombieController pointBlankZombie = null;
+            Collider[] pbCols = Physics.OverlapSphere(rayOrigin + shotDir * 0.35f, 0.32f, ~0, QueryTriggerInteraction.Ignore);
+            float bestPbDist = float.MaxValue;
+            foreach (var c in pbCols)
+            {
+                if (c == null || c.transform == transform || c.transform.IsChildOf(transform)) continue;
+                var z = c.GetComponentInParent<ZombieController>();
+                if (z != null && !z.IsDead)
+                {
+                    Vector3 toZ = z.transform.position - transform.position;
+                    toZ.y = 0f;
+                    float d = toZ.magnitude;
+                    if (d > 0.05f && Vector3.Dot(toZ / d, shotDir) < 0.25f) continue;
+                    if (IsPunchOccludedByWall(rayOrigin, z.transform.position + Vector3.up * 1.15f, c)) continue;
+                    if (d < bestPbDist)
+                    {
+                        bestPbDist = d;
+                        pointBlankZombie = z;
+                    }
+                }
+            }
+
+            bool hitApplied = false;
+            if (pointBlankZombie != null)
+            {
+                bool isCrit = UnityEngine.Random.value < playerConfig.PistolCritChance;
+                float dmg = playerConfig.PistolDamage * (isCrit ? playerConfig.PistolCritMultiplier : 1.0f);
+                endPoint = pointBlankZombie.transform.position + Vector3.up * 1.15f;
+                pointBlankZombie.TakeDamage(dmg, transform.position, playerConfig.PistolKnockbackDist);
+                CombatVfxManager.Instance?.PlayHitBlood(endPoint, isCrit);
+                DamagePopupManager.Instance?.ShowDamage(pointBlankZombie.transform.position + Vector3.up * 2.0f, Mathf.RoundToInt(dmg), isCrit);
+                IsometricCameraController.Instance?.TriggerShake(isCrit ? 0.26f : 0.16f, 0.12f);
+                hitApplied = true;
+            }
+            else
+            {
+                RaycastHit[] hits = Physics.RaycastAll(rayOrigin, shotDir, playerConfig.PistolRange, ~0, QueryTriggerInteraction.Ignore);
+                if (hits != null && hits.Length > 0)
+                {
+                    Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
+                    foreach (var hit in hits)
+                    {
+                        var col = hit.collider;
+                        if (col == null || col.transform == transform || col.transform.IsChildOf(transform)) continue;
+                        if (col.gameObject.name == "PlayableGround") continue;
+
+                        var zombie = col.GetComponentInParent<ZombieController>();
+                        if (zombie != null)
+                        {
+                            if (zombie.IsDead) continue;
+                            bool isCrit = UnityEngine.Random.value < playerConfig.PistolCritChance;
+                            float dmg = playerConfig.PistolDamage * (isCrit ? playerConfig.PistolCritMultiplier : 1.0f);
+                            endPoint = hit.point;
+                            zombie.TakeDamage(dmg, transform.position, playerConfig.PistolKnockbackDist);
+                            CombatVfxManager.Instance?.PlayHitBlood(hit.point, isCrit);
+                            DamagePopupManager.Instance?.ShowDamage(zombie.transform.position + Vector3.up * 2.0f, Mathf.RoundToInt(dmg), isCrit);
+                            IsometricCameraController.Instance?.TriggerShake(isCrit ? 0.26f : 0.16f, 0.12f);
+                            hitApplied = true;
+                            break;
+                        }
+
+                        var blocker = col.GetComponentInParent<BlockingObject>();
+                        if (blocker != null)
+                        {
+                            endPoint = hit.point;
+                            if (blocker.IsBreakable && !blocker.IsDestroyed)
+                            {
+                                blocker.ApplyDamage(playerConfig.PistolDamage);
+                                DamagePopupManager.Instance?.ShowDamage(blocker.transform.position + Vector3.up * 1.4f, Mathf.RoundToInt(playerConfig.PistolDamage), false);
+                            }
+                            CombatVfxManager.Instance?.PlayImpactSpark(hit.point, hit.normal);
+                            hitApplied = true;
+                            break;
+                        }
+
+                        // Solid wall / pillar / tree / crate stops bullet
+                        endPoint = hit.point;
+                        CombatVfxManager.Instance?.PlayImpactSpark(hit.point, hit.normal);
+                        hitApplied = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!hitApplied)
+            {
+                IsometricCameraController.Instance?.TriggerShake(0.08f, 0.08f);
+            }
+
+            CombatVfxManager.Instance?.PlayMuzzleFlash(muzzlePos, shotDir);
+            CombatVfxManager.Instance?.PlayGunshotTracer(muzzlePos, endPoint);
+            AudioManager.Instance?.PlayCue(SfxCue.PistolShot, muzzlePos);
+            AlertZombiesByNoise(transform.position, playerConfig.PistolNoiseRadius);
+            OnPistolShotExecuted?.Invoke();
+            return true;
+        }
+
+        public void AlertZombiesByNoise(Vector3 noisePos, float radius)
+        {
+            float rSq = radius * radius;
+            var zombies = ZombieController.ActiveZombies;
+            for (int i = 0; i < zombies.Count; i++)
+            {
+                var z = zombies[i];
+                if (z == null || z.IsDead) continue;
+                if ((z.transform.position - noisePos).sqrMagnitude <= rSq)
+                {
+                    z.AlertToNoise(noisePos);
+                }
+            }
+        }
+
+        private void UpdateAimOutlineTarget()
+        {
+            ZombieController nextTarget = null;
+            bool canHighlight = IsAiming && !IsDead && !IsDodging &&
+                                (GameManager.Instance == null || !GameManager.Instance.IsInMainMenu);
+
+            if (canHighlight)
+            {
+                Vector3 aimDir = LastValidAimDir;
+                aimDir.y = 0f;
+                if (aimDir.sqrMagnitude > 0.001f)
+                {
+                    aimDir.Normalize();
+                    Vector3 playerChest = transform.position + Vector3.up * 1.0f;
+                    var zombies = ZombieController.ActiveZombies;
+                    float bestScore = float.MaxValue;
+
+                    if (ActiveWeapon == WeaponType.Pistol)
+                    {
+                        for (int i = 0; i < zombies.Count; i++)
+                        {
+                            var z = zombies[i];
+                            if (z == null || z.IsDead) continue;
+                            Vector3 toZ = z.transform.position - transform.position;
+                            toZ.y = 0f;
+                            float forwardDist = Vector3.Dot(toZ, aimDir);
+                            if (forwardDist < 0.2f || forwardDist > playerConfig.PistolRange) continue;
+                            float perpDist = Vector3.Cross(aimDir, toZ).magnitude;
+                            if (perpDist > 0.85f) continue;
+
+                            Collider zCol = z.GetComponent<Collider>();
+                            Vector3 zChest = z.transform.position + Vector3.up * 1.0f;
+                            if (zCol != null && IsPunchOccludedByWall(playerChest, zChest, zCol)) continue;
+
+                            float score = forwardDist + perpDist * 3.0f;
+                            if (score < bestScore)
+                            {
+                                bestScore = score;
+                                nextTarget = z;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        for (int i = 0; i < zombies.Count; i++)
+                        {
+                            var z = zombies[i];
+                            if (z == null || z.IsDead) continue;
+                            Vector3 toZ = z.transform.position - transform.position;
+                            toZ.y = 0f;
+                            float dist = toZ.magnitude;
+                            if (dist > playerConfig.MacheteRange + 0.35f) continue;
+                            Vector3 dir = dist > 0.001f ? toZ / dist : aimDir;
+                            if (dist > 0.95f && Vector3.Angle(aimDir, dir) > playerConfig.MacheteArcAngle * 0.5f) continue;
+
+                            Collider zCol = z.GetComponent<Collider>();
+                            Vector3 zChest = z.transform.position + Vector3.up * 1.0f;
+                            if (zCol != null && IsPunchOccludedByWall(playerChest, zChest, zCol)) continue;
+
+                            if (dist < bestScore)
+                            {
+                                bestScore = dist;
+                                nextTarget = z;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (CurrentAimedZombie != nextTarget)
+            {
+                if (CurrentAimedZombie != null) CurrentAimedZombie.SetAimOutlined(false);
+                CurrentAimedZombie = nextTarget;
+                if (CurrentAimedZombie != null) CurrentAimedZombie.SetAimOutlined(true);
             }
         }
 
@@ -1262,6 +1858,9 @@ namespace DeadDepths.Player
                 {
                     isInteractingWithCrate = true;
                     IsAiming = false;
+                    IsReloadingPistol = false;
+                    PistolReloadProgress = 0f;
+                    pistolReloadTimer = 0f;
                     activeTargetCrate.StartInteraction(transform);
 
                     if (CrateProgressBarUI.Instance != null)
@@ -1362,6 +1961,11 @@ namespace DeadDepths.Player
                 StopCoroutine(activePunchRoutine);
                 activePunchRoutine = null;
             }
+            if (activeMacheteRoutine != null)
+            {
+                StopCoroutine(activeMacheteRoutine);
+                activeMacheteRoutine = null;
+            }
             if (activeHitstopRoutine != null)
             {
                 StopCoroutine(activeHitstopRoutine);
@@ -1369,9 +1973,18 @@ namespace DeadDepths.Player
                 Time.timeScale = 1f;
             }
 
+            if (CurrentAimedZombie != null)
+            {
+                CurrentAimedZombie.SetAimOutlined(false);
+                CurrentAimedZombie = null;
+            }
+
             IsAiming = false;
             IsDodging = false;
             IsSprinting = false;
+            IsReloadingPistol = false;
+            PistolReloadProgress = 0f;
+            macheteSlashTimer = 0f;
             iframeRemaining = 0f;
             aimInputHeld = false;
             testAimOverrideActive = false;
@@ -1435,6 +2048,8 @@ namespace DeadDepths.Player
                 case Key.E: return Keyboard.current.eKey.wasPressedThisFrame;
                 case Key.F: return Keyboard.current.fKey.wasPressedThisFrame;
                 case Key.G: return Keyboard.current.gKey.wasPressedThisFrame;
+                case Key.Q: return Keyboard.current.qKey.wasPressedThisFrame;
+                case Key.R: return Keyboard.current.rKey.wasPressedThisFrame;
                 case Key.Space: return Keyboard.current.spaceKey.wasPressedThisFrame;
                 case Key.Escape: return Keyboard.current.escapeKey.wasPressedThisFrame;
                 case Key.Digit1: return Keyboard.current.digit1Key.wasPressedThisFrame;

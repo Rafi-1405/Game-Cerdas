@@ -30,10 +30,11 @@
    - `ObstructionFadeController` mengonversi material URP Opaque penghalang kamera secara sementara ke Transparent (`_Surface = 1`, `renderQueue = 3000`) saat pemain tertutup tembok/pohon, dan memulihkan material asli saat bersih.
    - `AudioManager` upgraded ke **24-voice pooled `AudioSource`** + **`AudioLowPassFilter` wall occlusion**, `SfxCue.Tension` crossfade adaptif, `SfxCue.Heartbeat` (`HP <= 35%`), langkah kaki permukaan (`FootGrass`, `FootWood`, `FootConcrete`, pitch lumpur), serta pengaturan volume tersimpan di `PlayerPrefs`.
 
-5. **Publish-Grade Combat Feel, uGUI + TMP Interface & Debug Mode (`[F1]`):**
-   - **Project Zomboid Combat Stance (`Hold RMB`):** Membidik bebas ke arah kursor dengan upper-body `PlayerAimIK`, ground reticle, sinar senter `[T]`/`[L]` mengikuti kursor, animasi mundur alami (`AnimSpeedMult = -0.85`), dan *camera look-ahead* ber-deadzone `10%` (maks `3.2m`).
+5. **Publish-Grade Combat Feel, Dual-Weapon System, uGUI + TMP Interface & Debug Mode (`[F1]`):**
+   - **Dual-Weapon System (`Machete` & `M9 Tactical Pistol`, `[Q]` Swap):** Deploy default memegang **Machete** (`MaxHitcount = 2`, busur `135°`, `2.45m`, konsumsi `8` stamina per ayunan dengan *fatigued fallback* `0.65x`, animasi tebasan IK prosedural + *torso twist* + *slash trail*), sementara **Tactical Pistol** (`15` mag + `15` reserve, `[R]` reload `1.35s`, `42 dmg`, `22m` range, *slide kick*, *muzzle flash*, *bullet tracer*, `22m` radius suara tembakan `AlertToNoise` ke `ZombieState.Search`, serta *DryFire* `"NO AMMO"` saat `0/0`) tersimpan di *hip holster*.
+   - **Project Zomboid Combat Stance (`Hold RMB`):** Membidik bebas ke arah kursor dengan upper-body & 2-hand `PlayerAimIK`, *Aim Stabilization* cone (`6.0° -> 2.6° -> 0.6°`), **PZ *Aim Outline*** highlight + target ring pada zombie terbidik, ground reticle dinamis, sinar senter `[T]`/`[L]` mengikuti kursor, animasi mundur alami (`AnimSpeedMult = -0.85`), dan *camera look-ahead* ber-deadzone `10%` (maks `3.2m`).
    - **Dual-Action `Shift`:** Ketuk cepat (`< 0.20s` *unscaled*, dapat diatur `0.15–0.25s`) untuk **Dodge** (*Ease-Out* burst, *i-frame*, membatalkan crate & uncrouch), atau tahan (`>= 0.20s`) untuk **Sprint**.
-   - **uGUI + TextMesh Pro (`1920×1080`):** Live 3D Main Menu Diorama, Gameplay HUD (ghost-drain HP bar, 3-Slot Quick-Belt `[1][2][3]`, Objective `3/3` Supply Intel + `4.0s` Helipad Hold, tabular timer, collapsible Corner Minimap `[M]`), Pause Menu `[ESC]`, Settings Modal, Ranked Evacuation Scoreboard (`S/A/B/C`), serta mode Debug `[F1]` (`DeadDepthsDebugMode`).
+   - **uGUI + TextMesh Pro (`1920×1080`):** Live 3D Main Menu Diorama, Gameplay HUD (ghost-drain HP bar, 3-Slot Quick-Belt `[1][2][3]`, Bottom-Right `WeaponCard` & Reload Progress, Objective `3/3` Supply Intel + `4.0s` Helipad Hold, tabular timer, collapsible Corner Minimap `[M]`), Pause Menu `[ESC]`, Settings Modal, Ranked Evacuation Scoreboard (`S/A/B/C`), serta mode Debug `[F1]` (`DeadDepthsDebugMode`).
 
 ---
 
@@ -42,13 +43,15 @@
 | Input | Aksi |
 | :--- | :--- |
 | `W / A / S / D` atau `Arrow Keys` | Gerak karakter (orientasi kamera isometrik $45^\circ$) |
-| `Hold Right Mouse` | **Combat Aim Stance** (hadap kursor bebas, IK, reticle, *look-ahead*, mundur alami) |
+| `Hold Right Mouse` | **Combat Aim Stance** (hadap kursor bebas, stabilisasi Pistol, *Aim Outline*, mundur alami) |
+| `Q` | **Swap Weapon** (`Machete` Melee $\leftrightarrow$ `M9 Tactical Pistol` Ranged, atau klik WeaponCard HUD) |
+| `R` | **Reload Pistol** (`1.35s`, 15-round mag) / Retry cepat saat layar *YOU DIED* |
 | `Tap Left Shift` (`< 0.20s`) | **Dodge** (*Ease-Out* dash + *i-frame*; *backstep* bila diam sambil Aim) |
 | `Hold Left Shift` (`>= 0.20s`) | **Sprint** (menguras Stamina) |
 | `C` | Toggle Crouch Stealth (menurunkan `VisionRange` zombie menjadi `0.65x`) |
-| `Left Mouse` / `Space` / `F` | **3-Hit Melee Combo** (+ 15% Crit & hitstop; `LMB`/Aim membidik kursor, `F`/`Space` lurus ke depan) |
+| `Left Mouse` / `Space` / `F` | **Attack** (`Machete` 3-Hit Slash Arc `MaxHitcount=2` / `Pistol` Shot `22m` + noise `22m`) |
 | `T` / `L` | Toggle **Tactical Flashlight** (dual-beam; bebas bentrok dengan `F`) |
-| `Hold E` | Membuka `SuppliesCrate` (`2.0s`, +`1` Supply Intel & item heal/belt) |
+| `Hold E` | Membuka `SuppliesCrate` (`2.0s`, +`1` Supply Intel, `Pistol Ammo`, & item heal/belt) |
 | `1` / `2` / `3` | Quick-Use Belt: **Bandage** (`+20 HP`) / **Medkit** (`+50 HP`) / **Adrenaline** (`+40 Stamina` + speed) |
 | `M` | Toggle Corner Tactical Minimap |
 | `ESC` | Toggle Pause Menu / Tutup Settings |

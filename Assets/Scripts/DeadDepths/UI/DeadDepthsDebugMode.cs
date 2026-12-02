@@ -432,7 +432,7 @@ namespace DeadDepths.UI
             if (wg == null) return;
             EnsureMinimapTexture();
 
-            float panelW = 280f;
+            float panelW = 310f;
             float panelY = 48f;
             float panelH = Mathf.Min(540f, Screen.height - panelY - 12f);
             float panelX = Screen.width - panelW - 14f;
@@ -457,6 +457,7 @@ namespace DeadDepths.UI
             var gm = GameManager.Instance ?? FindAnyObjectByType<GameManager>();
             float livePerf = tracker != null ? PerformanceEvaluator.EvaluatePerformance(tracker, out _) : 0.5f;
             string tier = diff != null ? diff.CurrentTier.ToString() : "Balanced";
+            float diffIndex = diff != null ? diff.DifficultyIndex : 0.20f;
             int consecDeaths = gm != null ? gm.ConsecutiveDeaths : 0;
             string debugLockTag = (tracker != null && tracker.CheatOrDebugUsedThisLevel) ? " [LOCKED]" : "";
             var profile = diff != null ? diff.CurrentProfile : null;
@@ -481,7 +482,7 @@ namespace DeadDepths.UI
                 $"Blockers: {wg.TotalBlockersSpawned} ({wg.BreakableBlockersSpawned} breakable)",
                 $"Resources (Crates): {openedCrates}/{wg.TotalCratesSpawned} opened",
                 $"Mud Patches: {wg.TotalMudPatchesSpawned} | BFS: {(wg.ConnectivityValid ? "VALID" : "FAIL")}",
-                $"DDA: {tier} | Perf: {livePerf:F2}{debugLockTag}",
+                $"DDA: {tier} (D={diffIndex:F2}) | Perf: {livePerf:F2}{debugLockTag}",
                 ddaProfileLine,
                 ddaSupplyLine,
                 ddaSpatialLine

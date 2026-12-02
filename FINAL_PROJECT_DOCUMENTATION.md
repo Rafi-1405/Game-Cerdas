@@ -28,14 +28,14 @@
 ### 2.2 *Vertical Slice Scope*
 Fokus pengembangan pada tahap *vertical slice* (EAS) mencakup **sistem inti kecerdasan buatan dan generasi prosedural terintegrasi** tanpa ekspansi UI/polishing non-esensial:
 - **Termasuk dalam scope:**
-  - Gameplay inti 3D isometrik (gerak, sprint/stamina, crouch, melee punch, crate looting, mud slow, death & retry, helicopter extraction).
+  - Gameplay inti 3D isometrik (gerak, sprint/stamina, *tap-dodge* i-frames, crouch, **Machete** 3-hit IK slash + **M9 Tactical Pistol** 15+15 *Hold RMB Aim Stance*, crate looting, mud slow, death & retry, helicopter extraction `3/3` Intel + `4.0s` hold).
   - 3 arketipe zombie berbasis Shared FSM + sub-fase unik, persepsi FOV + Line-of-Sight, memori posisi terakhir pemain (*LKP*), serta navigasi NavMesh + physics charge override.
   - Multi-cluster PCG berbasis Prim's MST + BFS connectivity validator + runtime NavMesh baking.
   - DDA 5-metrik untuk adaptasi komposisi zombie, suplai medis, kualitas loot, dan jumlah penghalang antar-sektor.
   - Mode Debug `[F1]` lengkap (status FSM, target aktif, `[PATROL DEST]`, `[SEARCH TARGET]`, *AI State Change Log*, FOV/LOS/NavMesh path overlay, minimap grid PCG, dan parameter DDA aktif).
   - Asset PBR non-default (`Yughues` materials, FBX karakter beranimasi, library SFX, partikel asap hijau URP, serta URP *see-through* kamera).
 - **Di luar scope *vertical slice* (sengaja ditunda):**
-  - Title Screen / Main Menu, Pause Menu (`ESC`), sistem Inventory senjata api (*Rifle/Pistol* saat ini tercatat sebagai *score/loot notification*), health bar mengambang di atas kepala zombie (digantikan inspeksi `[F1]` Debug Mode & hit flash), serta propagasi suara *gameplay*.
+  - Health bar mengambang di atas kepala zombie pada gameplay normal (digantikan inspeksi `[F1]` Debug Mode, *Aim Outline*, & hit flash), sistem inventori multi-senjata/crafting ekstensif (dibatasi ke *dual loadout* `Machete` + `Tactical Pistol` & 3-slot Quick-Belt), serta sistem penjadwalan *wave* khusus di luar patroli/guard PCG.
 
 ---
 
@@ -90,26 +90,30 @@ Setiap zombie menggunakan arsitektur **Perception $\rightarrow$ Memory $\rightar
 3. **Start & Evacuation Assignment:**
    - Memilih 1 cluster `Start` acak dan menetapkan cluster dengan jarak Euclidean terjauh sebagai cluster `Evacuation`.
 4. **Terrain, Structures & Blockers:**
-   - Menempatkan `ddaProfile.MudPatchCount` `MuddyPatch` (`3` / `5` / `8` sesuai tier DDA, radius `2–4` sel) di cluster non-start dengan *Fourier contour* prosedural dan normal mengarah `+Y`.
+   - Menempatkan `ddaProfile.MudPatchCount` `MuddyPatch` (`3..8` kontinu sesuai indeks $D$, radius `2–4` sel) di cluster non-start dengan *Fourier contour* prosedural dan normal mengarah `+Y`.
    - Menempatkan hingga `4` `AbandonedStructure` (`5–7 × 5–7` sel) dengan pintu menghadap pusat cluster dan berisi `SuppliesCrate` (minimal `3` crate dijamin lewat fallback).
    - Menempatkan `ddaProfile.BlockingObjectsCount` (`20` netral di semua tier) penghalang (`65%` `Breakable_Barricade`, `35%` `Unbreakable_Pillar`) hanya pada sel yang memiliki $\ge 6$ tetangga terbuka agar koridor dan pintu kabin tidak pernah tersumbat.
 5. **BFS Connectivity Validator & Runtime NavMesh:**
    - `WorldValidator.ValidateConnectivity` menjalankan BFS dari `PlayerStart` untuk memastikan `ExtractionZone`, seluruh pintu struktur, dan seluruh `SuppliesCrate` dapat dijangkau tanpa menembus `TreeBoundary`/`StructureWall` (dengan fallback pemotongan koridor langsung jika gagal).
    - `NavMeshRuntimeBaker.BuildNavMesh()` membangun NavMesh pada seluruh `PhysicsColliders`.
 
-### 4.3 Dynamic Difficulty Adjustment (`PlayerPerformanceTracker.cs`, `PerformanceEvaluator.cs`, `DifficultyController.cs`)
+### 4.3 Dynamic Difficulty Adjustment Kontinu (`PlayerPerformanceTracker.cs`, `PerformanceEvaluator.cs`, `DifficultyController.cs`)
 Setiap kali pemain menyelesaikan sektor via helikopter (tanpa cheat/debug seperti God Mode atau `Warp -> Evac`), skor performa $P \in [0, 1]$ dihitung dengan formula berbobot bebas *healing paradox* dan ramah *stealth*:
 $$P = 0.30\,S_{\text{health}} + 0.20\,S_{\text{kill}} + 0.15\,S_{\text{time}} + 0.20\,S_{\text{damage}} + 0.15\,S_{\text{resource}}$$
 - $S_{\text{health}} = \text{clamp}_{0..1}(\text{clamp}(\text{CurrentHealth} - \text{TotalHpHealed}, 0, \text{MaxHealth}) / \text{MaxHealth})$ *(Unassisted Health Retention)*
 - $S_{\text{kill}} = \text{clamp}_{0..1}(\text{ZombiesKilled} / \text{ZombiesEncountered})$ jika `ZombiesEncountered > 0`, atau `1.0` jika stealth murni (`ZombiesEncountered == 0`, didaftarkan tepat 1x per zombie via `RegisterEncounteredZombie()` saat `Chase`/`Attack`/`TakeDamage`)
-- $S_{\text{time}} = \text{clamp}_{0..1}((75 + 15 \cdot \text{Level}) / \max(1, \text{ElapsedLevelTime}))$
-- $S_{\text{damage}} = \text{clamp}_{0..1}(1 - \text{DamageReceived} / (80 + 10 \cdot \text{Level}))$
+- $S_{\text{time}} = \text{clamp}_{0..1}((85 + 12 \cdot \text{Level}) / \max(1, \text{ElapsedLevelTime}))$
+- $S_{\text{damage}} = \text{clamp}_{0..1}(1 - \text{DamageReceived} / (75 + 10 \cdot \text{Level}))$
 - $S_{\text{resource}} = \text{clamp}_{0..1}(1 - \text{ResourcesConsumed} / 3.0)$ *(khusus item heal medis, bukan Adrenaline)*
 
-Klasifikasi tier ($< 0.40$ / $< 0.70$ / $\ge 0.70$) dan penyesuaian profil sektor berikutnya:
-- **`Struggling` ($P < 0.40$, Rank `C`):** `ZombieCountMultiplier = 0.75x` (S1=`3`, S5=`6`; `80% W / 12% S / 8% C`), `HealingSuppliesCount = 4` (ekonomi heal crate monotonik `Str > Bal > PW`), `LootQualityFactor = 0.75`, `BlockingObjectsCount = 20`, `ObjectiveGuardRatio = 0.15`, `MudPatchCount = 3`. Jika pemain mati lalu menekan **Retry**, `Death Decay` menurunkan tier 1 tingkat dan memberi bantuan awal Sektor 1 (`2 Bandage, 1 Medkit`, `3` zombie).
-- **`Balanced` ($0.40 \le P < 0.70$, Rank `B`):** `ZombieCountMultiplier = 1.00x` (S1=`4`, S5=`8`; `65% W / 20% S / 15% C`), `HealingSuppliesCount = 2`, `LootQualityFactor = 0.50`, `BlockingObjectsCount = 20`, `ObjectiveGuardRatio = 0.35`, `MudPatchCount = 5`.
-- **`PerformingWell` ($P \ge 0.70$, Rank `A`/`S`):** `ZombieCountMultiplier = 1.35x` (S1=`5`, S5=`11`; `45% W / 30% S / 25% C`), `HealingSuppliesCount = 1`, `LootQualityFactor = 0.30`, `BlockingObjectsCount = 20`, `ObjectiveGuardRatio = 0.60`, `MudPatchCount = 8`.
+Skor $P$ tidak langsung melompati profil secara kaku, melainkan menggerakkan **Continuous Difficulty Index** $D \in [0, 1]$ menggunakan **Exponential Moving Average (EMA)** dengan $\alpha = 0.45$ dan batas perubahan $\pm 0.25$ per sektor:
+$$D_{t+1} = \text{clamp}_{0..1}\big(D_t + \text{clamp}(\alpha \cdot (P - D_t),\ -0.25,\ +0.25)\big)$$
+
+- **Warm-Up Awal (`D = 0.20`):** Setiap *Deploy / New Run* dimulai di `D = 0.20` (`~9` zombie: `8 Walker, 1 Spitter, 0 Charger`) dengan jarak spawn minimum `13m` (`6.5` sel, fallback `10m`) dan distribusi patroli jalur awal (`13–28m` dari Start) agar peta langsung terasa hidup namun tetap ramah.
+- **Interpolasi Kontinu (`BuildInterpolatedProfile(D)`):** Seluruh parameter disekalakan mulus dari `D = 0.00` hingga `D = 1.00`:
+  - `TotalZombies`: `5..26` ekor (`Round(Lerp(5, 26, D))`), `Charger` baru aktif saat `D >= 0.30` (`0%` di bawah `0.30`, lalu `8%..26%`).
+  - `SpitterProportion`: `8%..32%`, `ObjectiveGuardRatio`: `20%..60%`, `MudPatchCount`: `3..8`, `HealingSuppliesCount`: `4..1`, `LootQualityFactor`: `0.80..0.25` (menentukan `Pistol Ammo` crate `6–9` butir dan peluang bonus `Adrenaline`).
+- **Hysteresis & Death Decay:** Label tier `CurrentTier` memakai pita *hysteresis* `0.06` (`Struggling < 0.34..0.40`, `Balanced`, `PerformingWell >= 0.62..0.68`) untuk mencegah osilasi label. Jika pemain gugur dan menekan **Retry**, `Death Decay` menurunkan `D` sebesar `-0.15` (`0.20 -> 0.05`, `9 -> 6` zombie) sekaligus mengaktifkan bantuan suplai awal Sektor 1 (`2 Bandage, 1 Medkit`, reserve ammo `17`).
 
 Item medis dari `SuppliesCrate` (`Medkit = 50 HP`, `Bandage = 20 HP`) masuk ke **Quick-Belt** secara default, dan hanya memicu *auto-heal* langsung jika HP pemain kritis (`< 50%`) atau slot belt item tersebut sudah penuh.
 
@@ -191,8 +195,8 @@ flowchart TB
     PLAY -->|Track Damage, Kills,<br/>Time, HP, Heals| PPT[PlayerPerformanceTracker]
     PLAY -->|Masuk Helicopter Cabin| GM
     GM -->|Evaluasi Sektor| PE[PerformanceEvaluator<br/>5 Weighted Metrics -> Score 0..1]
-    PE -->|Struggling / Balanced / PerformingWell| DC[DifficultyController<br/>UpdateProfile]
-    DC -->|Next LevelDifficultyProfile| GM
+    PE -->|Score P in 0..1| DC[DifficultyController<br/>EMA alpha=0.45 + Hysteresis + Death Decay]
+    DC -->|InterpolatedProfile D in 0..1| GM
 ```
 
 ---
@@ -206,9 +210,9 @@ flowchart TB
 | `GodModeWalkSpeed` / `GodModeRunSpeed` | `22.0` / `32.0 m/s` | Kecepatan *noclip* saat `[G]` God Mode aktif |
 | `MaxHealth` / `MaxStamina` | `100` / `100` | HP dan Stamina maksimal pemain |
 | `StaminaDrainRate` / `StaminaRegenRate` | `22/s` / `18/s` | Laju pengurangan saat sprint & regenerasi |
-| `PunchDamage` / `PunchRange` / `PunchArcAngle` | `25` / `2.0m` / `110°` | Serangan jarak dekat (dengan occlusion raycast tembok) |
-| `PunchCooldown` / `PunchHitDelay` | `0.5s` / `0.16s` | Jeda antar pukulan & sinkronisasi ayunan animasi |
-| `InteractionScanRadius` | `2.4m` | Radius deteksi `SuppliesCrate` (`OpenDuration = 2.0s`) |
+| `MacheteDamage` / `Range` / `Arc` / `MaxHit` | `35` / `2.45m` / `135°` / `2` | Tebasan IK 3-combo (`8` stamina, fatigued fallback `0.65x`) |
+| `PistolDamage` / `Range` / `Mag` / `Noise` | `42` / `22m` / `15+15` / `22m` | Aim cone `6.0°->0.6°`, reload `1.35s`, bangunkan zombie `Search` |
+| `InteractionScanRadius` | `2.4m` | Radius deteksi `SuppliesCrate` (`OpenDuration = 2.0s`, +`Pistol Ammo`) |
 
 ### 6.2 Parameter Zombie AI (`ZombieController.cs` & `SpitterProjectile.cs`)
 | Archetype | Max HP | Base Speed | Scale | Attack Range | Parameter Khusus Serangan |
@@ -223,18 +227,21 @@ flowchart TB
 | :--- | :--- | :--- |
 | **PCG Grid** | `GridWidth × GridHeight`, `CellSize` | `64 × 64` sel, `2.0m` (`128 × 128m`) |
 | **PCG Clusters** | `MinClusters..MaxClusters`, `Radius` | `4..6` cluster, radius `6..9` sel, `CorridorHalfWidth = 1` |
-| **Environment** | `AbandonedStructureCount`, `MudPatchCount` | `4` kabin (`5–7 × 5–7`), `3 / 5 / 8` lumpur (`0.70x` speed, ikut DDA) |
+| **Environment** | `AbandonedStructureCount`, `MudPatchCount` | `4` kabin (`5–7 × 5–7`), `3..8` lumpur (`0.70x` speed, interpolasi kontinu $D$) |
 | **DDA Weights** | Health / Kills / Time / Damage / Resources | `0.30` / `0.20` / `0.15` / `0.20` / `0.15` (Unassisted HP + Encounter-only) |
-| **DDA Tiers** | `Struggling` / `Balanced` / `PerformingWell` | $< 0.40$ (`C`) / $0.40..< 0.70$ (`B`) / $\ge 0.70$ (`A`/`S`) |
-| **DDA Multipliers** | `ZombieCountMultiplier`, `ObjectiveGuardRatio` | `0.75x / 1.00x / 1.35x`, Guard `15% / 35% / 60%` |
+| **DDA Continuous** | `InitialD`, `EMA Alpha`, `StepClamp`, `Decay` | `0.20` (`9 Z`, `0 C`), $\alpha = 0.45$, $\pm 0.25$/sektor, Death Decay `-0.15` |
+| **DDA Tiers (Hysteresis)** | `Struggling` / `Balanced` / `PerformingWell` | `< 0.34..0.40` / `0.34..0.68` / `>= 0.62..0.68` (Band `0.06`) |
+| **DDA Scaling Range** | `TotalZombies`, `ObjectiveGuardRatio`, `Mud` | `5..26` ekor (`Charger` buka di `D >= 0.30`), Guard `20%..60%`, Mud `3..8` |
+| **Spawn Proximity** | `MinStartDist`, `EarlyPathPatrols` | `13m` (`6.5` sel, fallback `10m`), patroli awal `13–28m` dari Start |
 | **Scoring** | Walker / Spitter / Charger / Crate / Clear Bonus | `100` / `150` / `250` / `150` / `500 × Level` |
 
 ### 6.4 Kontrol Pemain
-- **`WASD` / `Arrow Keys`:** Gerak isometrik $45^\circ$ | **`Hold RMB`:** Combat Aim Stance (IK, reticle, backpedal, look-ahead)
+- **`WASD` / `Arrow Keys`:** Gerak isometrik $45^\circ$ | **`Hold RMB`:** Combat Aim Stance (IK, reticle dinamis, *Aim Outline*, backpedal)
+- **`Q`:** Swap Weapon (`Machete` $\leftrightarrow$ `M9 Tactical Pistol`) | **`R`:** Reload Pistol (`1.35s`) / Retry saat mati
 - **`Tap Shift` (`< 0.20s`):** Dodge (*i-frames*) | **`Hold Shift` (`>= 0.20s`):** Sprint | **`C`:** Crouch Stealth (`0.65x` zombie vision)
-- **`LMB` / `Space` / `F`:** 3-Hit Melee Combo | **`T` / `L`:** Tactical Flashlight | **`1` / `2` / `3`:** Quick-Belt (Bandage/Medkit/Adrenaline)
-- **`Hold E`:** Buka `SuppliesCrate` (`+1` Supply Intel, syarat `3/3` Intel + `4.0s` tahan di Helipad)
-- **`M`:** Corner Minimap | **`ESC`:** Pause Menu | **`R`:** Retry saat mati | **`F1`:** Debug Mode | **`G`:** God Mode
+- **`LMB` / `Space` / `F`:** Attack (`Machete` Slash Arc / `Pistol` Shot `22m`) | **`T` / `L`:** Tactical Flashlight | **`1` / `2` / `3`:** Quick-Belt (Bandage/Medkit/Adrenaline)
+- **`Hold E`:** Buka `SuppliesCrate` (`+1` Supply Intel, `Pistol Ammo`, & item medis, syarat `3/3` Intel + `4.0s` tahan di Helipad)
+- **`M`:** Corner Minimap | **`ESC`:** Pause Menu | **`F1`:** Debug Mode | **`G`:** God Mode
 
 ---
 
@@ -242,8 +249,8 @@ flowchart TB
 
 ### 7.1 Hasil *Automated Tests* (`DeadDepthsAutomatedTests.RunVerification`)
 Eksekusi langsung melalui Unity `6000.6.0f1` CLI batchmode pada `Assets/Scenes/DeadDepths.unity`:
-- **Hasil Verifikasi:** **`TEST SUMMARY: PASSED=146, FAILED=0`** (`EXIT_CODE=0`, `0` compile errors/warnings).
-- **Cakupan Terverifikasi Otomatis (146 asersi):**
+- **Hasil Verifikasi:** **`TEST SUMMARY: PASSED=251, FAILED=0`** (`EXIT_CODE=0`, `0` compile errors/warnings).
+- **Cakupan Terverifikasi Otomatis (251 asersi):**
   - Keberadaan seluruh manager, komponen UI (`[NonSerialized]` GUIStyle/Texture2D), dan pengaturan kamera isometrik (`Pitch > 40°`, `Yaw == 45°`).
   - Multi-seed PCG across 5 level (`clusters=4..6`), Prim's MST corridors, BFS `WorldValidator`, dan `NavMeshPathStatus.PathComplete` dari Start ke Evacuation.
   - Statistik & skala akurat untuk `Walker`, `Spitter`, `Charger`, pencatatan transisi (`IdlePatrol -> Chase`, `Dead`), batas ring-buffer `10` entri pada `ZombieController.StateChangeLog`, serta `CurrentTargetLabel`.
@@ -259,7 +266,7 @@ Eksekusi langsung melalui Unity `6000.6.0f1` CLI batchmode pada `Assets/Scenes/D
 | **2** | **Spitter Ranged Attack & Breakable Barricade** | Berdiri dalam radius `10m` di depan *Spitter* dengan `Breakable_Barricade` (`M_YFAM_Plywood`) di antara pemain dan Spitter. | Spitter berhenti `1.0s` (*Preparation*), meluncurkan `SpitterProjectile` (`18 m/s`, `15 dmg`), masuk `Recovery (3.0s)`; proyektil merusak/menghancurkan barikade *breakable* (sedangkan `Unbreakable_Pillar` `M_YFAM_GabionWall` tetap utuh). | **Lulus Otomatis** (Stats Spitter & diferensiasi material/komponen `BlockingObject`) + **Verifikasi Logika Play Mode** (lintasan proyektil & fase `Preparation`/`Recovery`). |
 | **3** | **Charger Telegraph, Charge Override & Wall Stun** | Masuk radius `9m` di depan *Charger*, hindari garis merah `ChargerTelegraph` saat `3.0s` selesai agar Charger menabrak tembok/pilar. | Charger melacak arah `3.0s`, mundur `0.5s`, melaju `15 m/s` menonaktifkan `NavMeshAgent`, dan saat menabrak tembok/pilar masuk `Stunned (5.0s)` + *camera shake*, lalu kembali ke `Chase`. | **Lulus Otomatis** (Stats Charger `160 HP / 1.3x` & `ChargerTelegraph` component) + **Verifikasi Logika Play Mode** (fase `SphereCastAll` & recovery stun `5.0s`). |
 | **4** | **Terrain `MuddyPatch`, `SuppliesCrate` & URP `ObstructionFadeController`** | Berjalan melewati `MuddyPatch`, tahan `[E]` `2.0s` di dekat `SuppliesCrate`, lalu berjalan ke balik tembok/pohon dari sudut kamera isometrik. | Kecepatan melambat `0.70x` di lumpur; progress bar putih terisi dan crate memberi heal + notifikasi + skor `150`; tembok/pohon penghalang berubah transparan (URP `_Surface = 1`) dan pulih ke material asli saat bebas. | **Lulus Otomatis** (`0.70x` multiplier, `SuppliesCrate` heal/distance guard, URP `ObstructionFadeController` swap & restore) + **Play Mode Visual** (kehalusan transisi visual di URP). |
-| **5** | **Multi-Cluster PCG+BFS, Evacuation Scoreboard (`Continue Run` vs `Retry`) & DDA** | Tekan `[F1]` untuk melihat minimap cluster & DDA profile; gunakan `[G]` atau jalan ke `ExtractionHelicopter` (`MainRotor` berputar + asap hijau), pilih `Continue Run`, lalu uji skor `PerformingWell` vs `Struggling`. | BFS valid; masuk kabin memicu `EVACUATION SCOREBOARD` (+`500 × Level`), `Continue Run` menaikkan sektor sambil menyimpan `TotalScore` dan menerapkan profil DDA baru (`12` / `18` / `26` zombie); `RetryRun` mereset skor ke `0`. | **Lulus Otomatis** (5-seed PCG+NavMesh `PathComplete`, `MainRotor` & `ParticleSystem`, `CompleteLevel` / `ProceedToNextLevel` / `RetryRun`, `PerformanceEvaluator`). |
+| **5** | **Multi-Cluster PCG+BFS, Evacuation Scoreboard (`Continue Run` vs `Retry`) & Continuous DDA** | Tekan `[F1]` untuk melihat minimap cluster & `D={DifficultyIndex}` (Sektor 1 warm-up `D=0.20`, `9` zombie, `0` Charger); gunakan `[G]` atau jalan ke `ExtractionHelicopter` (`MainRotor` berputar + asap hijau), pilih `Continue Run`, lalu uji performa tinggi vs death decay (`-0.15`). | BFS valid; masuk kabin memicu `EVACUATION SCOREBOARD` (+`500 × Level`), `Continue Run` menaikkan sektor sambil menyimpan `TotalScore` dan menginterpolasi profil DDA kontinu (`5..26` zombie via EMA $\alpha = 0.45$, hysteresis); `RetryRun` pasca-mati menurunkan `D` (`0.20 -> 0.05`). | **Lulus Otomatis** (15-seed PCG+NavMesh/proximity, `CompleteLevel` $\rightarrow$ `CompletionScreenUI` $\rightarrow$ `ProceedToNextLevel`, EMA + hysteresis + death decay `PistolReserveAmmo`) + **Verifikasi Logika Play Mode** (navigasi manusia di viewport). |
 
 ---
 
@@ -274,8 +281,8 @@ Eksekusi langsung melalui Unity `6000.6.0f1` CLI batchmode pada `Assets/Scenes/D
 
 ### 8.2 Keterbatasan Jujur (*Known Limitations*)
 1. **`ZombieState.Investigate` sebagai *Reserved / Deferred Enum*:** Enum `ZombieState.Investigate` terdefinisi di `ZombieArchetype.cs`, namun sengaja tidak diimplementasikan karena belum ada sistem propagasi suara (*noise/hearing stimulus*) pada *vertical slice* ini. Zombie bertransisi langsung dari penglihatan (`IdlePatrol -> Chase`) atau kerusakan (`TakeDamage -> Chase`).
-2. **Pertarungan Jarak Dekat & *Ranged Loot* Non-Equippable:** Senjata api (*Rifle/Pistol Ammo* dari crate) tetap berfungsi sebagai item skor/progresi sementara pertarungan utama menggunakan *3-Hit Melee Combo*, *Project Zomboid Hold RMB Aim Stance*, *Tap-to-Dodge*, dan *Quick-Belt* (`[1][2][3]`), dilengkapi *Live 3D Main Menu Diorama*, *Pause Menu* (`[ESC]`), dan *Settings Modal*.
-3. **Pengujian Play Mode Interaktif:** Seluruh 146 asersi `DeadDepthsAutomatedTests.RunVerification` diverifikasi secara nyata di Unity batchmode (Edit Mode API, uGUI `DeadDepthsUIRoot`/`GameplayHUDCanvas` hierarchy, & simulasi komponen), sedangkan perilaku frame-by-frame lintas waktu nyata (pergerakan input mouse/keyboard, render visual URP di viewport, audio output speaker) bergantung pada uji Play Mode interaktif oleh pengguna di Editor atau `Builds/DeadDepths.exe`.
+2. **Loadout Senjata Terfokus (*Dual-Weapon* + Quick-Belt):** Sistem persenjataan berfokus pada *Machete* 3-hit slash (max 2 target, stamina) dan *M9 Tactical Pistol* (`15+15` awal + `Pistol Ammo` dari crate + noise aggro `22m`), *Project Zomboid Hold RMB Aim Stance*, *Tap-to-Dodge*, dan *Quick-Belt* (`[1][2][3]`), dilengkapi *Live 3D Main Menu Diorama*, *Pause Menu* (`[ESC]`), dan *Settings Modal*.
+3. **Pengujian Play Mode Interaktif:** Seluruh 251 asersi `DeadDepthsAutomatedTests.RunVerification` diverifikasi secara nyata di Unity batchmode (Edit Mode API, uGUI `DeadDepthsUIRoot`/`GameplayHUDCanvas` hierarchy, & simulasi komponen), sedangkan perilaku frame-by-frame lintas waktu nyata (pergerakan input mouse/keyboard, render visual URP di viewport, audio output speaker) bergantung pada uji Play Mode interaktif oleh pengguna di Editor atau `Builds/DeadDepths.exe`.
 4. **Skala UI Debug `[F1]`:** Antarmuka utama (`MainMenu`, `GameplayHUD`, `PauseMenu`, `Settings`, `CompletionScreen`) menggunakan uGUI responsif `1920×1080` `ScaleWithScreenSize`, sedangkan panel Debug `[F1]` masih menggunakan IMGUI tetap sehingga pada rasio layar sangat sempit teks baris panjang tidak melakukan *auto-scaling* DPI.
 
 ---

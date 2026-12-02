@@ -301,6 +301,10 @@ namespace DeadDepths.Interactive
                     {
                         gm.AddBeltItem(BeltItemType.Adrenaline, qty);
                     }
+                    else if (gm != null && item.ItemName.IndexOf("Ammo", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        gm.AddPistolAmmo(qty);
+                    }
                 }
 
                 if (totalAutoHeal > 0f && playerCtrl != null && !playerCtrl.IsDead &&

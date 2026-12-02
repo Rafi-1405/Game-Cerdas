@@ -1195,6 +1195,10 @@ namespace DeadDepths.PCG
                     loot.Add(new CrateLootItem("Adrenaline", 1));
                 }
 
+                // Slot 3: Tactical Pistol Ammo scaled by DDA LootQualityFactor (+6..+9 rounds)
+                int pistolAmmoQty = 5 + Mathf.RoundToInt(5f * Mathf.Clamp01(ddaProfile.LootQualityFactor));
+                loot.Add(new CrateLootItem("Pistol Ammo", pistolAmmoQty));
+
                 crateComp.ConfigureLoot(loot);
                 TotalCratesSpawned++;
             }
@@ -1505,10 +1509,9 @@ namespace DeadDepths.PCG
             }
             else
             {
-                int lvl = Mathf.Max(1, levelNumber);
-                int baseZ = 4 + (lvl - 1);
-                float mult = ddaProfile != null && ddaProfile.ZombieCountMultiplier > 0f ? ddaProfile.ZombieCountMultiplier : 1.0f;
-                int total = Mathf.Clamp(Mathf.RoundToInt(baseZ * mult), 3, 26);
+                int total = (ddaProfile != null && ddaProfile.TotalZombies > 0)
+                    ? Mathf.Clamp(ddaProfile.TotalZombies, 3, 26)
+                    : 9;
                 spitters = Mathf.RoundToInt(total * ddaProfile.SpitterProportion);
                 chargers = Mathf.RoundToInt(total * ddaProfile.ChargerProportion);
                 walkers = total - spitters - chargers;
@@ -1522,34 +1525,46 @@ namespace DeadDepths.PCG
             }
 
             int totalDesired = walkers + spitters + chargers;
-            List<Vector2Int> validCells = CollectValidZombieCells(w, h, startCell, extractionCell, 11f);
+            List<Vector2Int> validCells = CollectValidZombieCells(w, h, startCell, extractionCell, 6.5f);
             if (validCells.Count < totalDesired)
             {
-                validCells = CollectValidZombieCells(w, h, startCell, extractionCell, 8f);
+                validCells = CollectValidZombieCells(w, h, startCell, extractionCell, 5.0f);
             }
 
             List<Vector2Int> objectiveGuardCells = new List<Vector2Int>();
-            List<Vector2Int> roamingCells = new List<Vector2Int>();
+            List<Vector2Int> earlyPathCells = new List<Vector2Int>();
+            List<Vector2Int> outerRoamingCells = new List<Vector2Int>();
+            Vector3 startWorld = CellToWorld(startCell.x, startCell.y);
             Vector3 evacWorld = CellToWorld(extractionCell.x, extractionCell.y);
 
             for (int i = 0; i < validCells.Count; i++)
             {
                 Vector2Int cell = validCells[i];
                 if (IsObjectiveGuardCell(cell, evacWorld, crateCells))
+                {
                     objectiveGuardCells.Add(cell);
+                }
                 else
-                    roamingCells.Add(cell);
+                {
+                    float startDistMeters = Vector3.Distance(CellToWorld(cell.x, cell.y), startWorld);
+                    if (startDistMeters >= 10.0f && startDistMeters <= 28.0f)
+                        earlyPathCells.Add(cell);
+                    else
+                        outerRoamingCells.Add(cell);
+                }
             }
 
             ShuffleCellList(objectiveGuardCells);
-            ShuffleCellList(roamingCells);
+            ShuffleCellList(earlyPathCells);
+            ShuffleCellList(outerRoamingCells);
 
             float guardRatio = ddaProfile != null ? Mathf.Clamp01(ddaProfile.ObjectiveGuardRatio) : 0.35f;
             int guardDesired = Mathf.Clamp(Mathf.RoundToInt(totalDesired * guardRatio), 0, totalDesired);
 
             List<Vector2Int> orderedCells = new List<Vector2Int>(totalDesired);
             int guardCursor = 0;
-            int roamCursor = 0;
+            int earlyCursor = 0;
+            int outerCursor = 0;
 
             while (orderedCells.Count < guardDesired && guardCursor < objectiveGuardCells.Count)
             {
@@ -1557,9 +1572,22 @@ namespace DeadDepths.PCG
             }
             ObjectiveGuardZombiesSpawned = orderedCells.Count;
 
-            while (orderedCells.Count < totalDesired && roamCursor < roamingCells.Count)
+            int roamRemaining = Mathf.Max(0, totalDesired - orderedCells.Count);
+            int earlyDesired = roamRemaining <= 1
+                ? roamRemaining
+                : Mathf.Clamp(Mathf.Max(2, Mathf.RoundToInt(roamRemaining * 0.45f)), 1, roamRemaining);
+
+            while (orderedCells.Count < totalDesired && earlyCursor < earlyDesired && earlyCursor < earlyPathCells.Count)
             {
-                orderedCells.Add(roamingCells[roamCursor++]);
+                orderedCells.Add(earlyPathCells[earlyCursor++]);
+            }
+            while (orderedCells.Count < totalDesired && outerCursor < outerRoamingCells.Count)
+            {
+                orderedCells.Add(outerRoamingCells[outerCursor++]);
+            }
+            while (orderedCells.Count < totalDesired && earlyCursor < earlyPathCells.Count)
+            {
+                orderedCells.Add(earlyPathCells[earlyCursor++]);
             }
             while (orderedCells.Count < totalDesired && guardCursor < objectiveGuardCells.Count)
             {

@@ -69,6 +69,7 @@ namespace DeadDepths.Audio
         private readonly RaycastHit[] occlusionHits = new RaycastHit[32];
         private readonly List<ZombieController> cachedZombies = new List<ZombieController>();
         private float nextZombieCacheRefresh = 0f;
+        private readonly Dictionary<SfxCue, AudioClip> proceduralWeaponClips = new Dictionary<SfxCue, AudioClip>();
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStatics()
@@ -85,6 +86,7 @@ namespace DeadDepths.Audio
                 LoadVolumePrefs();
                 InitializeSources();
                 LoadDefaultSoundLibrary();
+                EnsureProceduralWeaponClips();
             }
             else
             {
@@ -100,6 +102,15 @@ namespace DeadDepths.Audio
 
         private void OnDestroy()
         {
+            foreach (var kvp in proceduralWeaponClips)
+            {
+                if (kvp.Value != null)
+                {
+                    if (Application.isPlaying) Destroy(kvp.Value);
+                    else DestroyImmediate(kvp.Value);
+                }
+            }
+            proceduralWeaponClips.Clear();
             if (Instance == this) Instance = null;
         }
 
@@ -388,83 +399,116 @@ namespace DeadDepths.Audio
             PlayCueScaled(cue, position, 1f, 1f);
         }
 
+        public bool HasClipForCue(SfxCue cue)
+        {
+            if (soundLibrary != null)
+            {
+                var cs = soundLibrary.Get(cue);
+                if (cs != null && cs.clips != null && cs.clips.Length > 0 && cs.clips[0] != null) return true;
+            }
+            EnsureProceduralWeaponClips();
+            return proceduralWeaponClips.TryGetValue(cue, out var clip) && clip != null;
+        }
+
         public void PlayCueScaled(SfxCue cue, Vector3? position, float volumeScale, float pitchScale)
         {
             if (voices == null || voices.Length == 0) return;
             if (soundLibrary == null) LoadDefaultSoundLibrary();
+
+            AudioClip clip = null;
+            float baseCueVol = 0.55f;
+            float pitchVar = 0.05f;
+            bool cueSpatial = true;
 
             if (soundLibrary != null)
             {
                 var cueSet = soundLibrary.Get(cue);
                 if (cueSet != null)
                 {
-                    AudioClip clip = cueSet.Next();
-                    if (clip != null)
+                    baseCueVol = cueSet.volume;
+                    pitchVar = cueSet.pitchVariation;
+                    cueSpatial = cueSet.spatial;
+                    clip = cueSet.Next();
+                }
+            }
+
+            if (clip == null)
+            {
+                EnsureProceduralWeaponClips();
+                if (proceduralWeaponClips.TryGetValue(cue, out var fallbackClip))
+                {
+                    clip = fallbackClip;
+                    if (cue == SfxCue.PistolShot) { baseCueVol = 0.68f; pitchVar = 0.06f; }
+                    else if (cue == SfxCue.MacheteSlash) { baseCueVol = 0.45f; pitchVar = 0.08f; }
+                    else if (cue == SfxCue.PistolReload) { baseCueVol = 0.44f; pitchVar = 0.04f; }
+                    else if (cue == SfxCue.PistolDryFire) { baseCueVol = 0.48f; pitchVar = 0.03f; }
+                }
+            }
+
+            if (clip != null)
+            {
+                Vector3 playPos = position ?? Vector3.zero;
+                bool spatial = position.HasValue && cueSpatial;
+
+                var playerCtrl = DeadDepthsPlayerController.Instance;
+                Transform listener = playerCtrl != null
+                    ? playerCtrl.transform
+                    : (Camera.main != null ? Camera.main.transform : null);
+                Vector3 listenerPos = playerCtrl != null
+                    ? playerCtrl.transform.position + Vector3.up * 1.0f
+                    : (listener != null ? listener.position : Vector3.zero);
+                if (spatial && listener != null && Vector3.Distance(listener.position, playPos) > 32f)
+                {
+                    return;
+                }
+
+                // Cap simultaneous zombie vocals so hordes stay clean
+                bool isVocal = cue == SfxCue.ZombieGroan || cue == SfxCue.ZombieAttack;
+                if (isVocal)
+                {
+                    int vocalCount = 0;
+                    for (int i = 0; i < voices.Length; i++)
                     {
-                        Vector3 playPos = position ?? Vector3.zero;
-                        bool spatial = position.HasValue && cueSet.spatial;
-
-                        var playerCtrl = DeadDepthsPlayerController.Instance;
-                        Transform listener = playerCtrl != null
-                            ? playerCtrl.transform
-                            : (Camera.main != null ? Camera.main.transform : null);
-                        Vector3 listenerPos = playerCtrl != null
-                            ? playerCtrl.transform.position + Vector3.up * 1.0f
-                            : (listener != null ? listener.position : Vector3.zero);
-                        if (spatial && listener != null && Vector3.Distance(listener.position, playPos) > 32f)
+                        if (voices[i].Source != null && voices[i].Source.isPlaying &&
+                            (voices[i].Cue == SfxCue.ZombieGroan || voices[i].Cue == SfxCue.ZombieAttack))
                         {
-                            return;
+                            vocalCount++;
                         }
+                    }
+                    if (vocalCount >= 5) return;
+                }
 
-                        // Cap simultaneous zombie vocals so hordes stay clean
-                        bool isVocal = cue == SfxCue.ZombieGroan || cue == SfxCue.ZombieAttack;
-                        if (isVocal)
-                        {
-                            int vocalCount = 0;
-                            for (int i = 0; i < voices.Length; i++)
-                            {
-                                if (voices[i].Source != null && voices[i].Source.isPlaying &&
-                                    (voices[i].Cue == SfxCue.ZombieGroan || voices[i].Cue == SfxCue.ZombieAttack))
-                                {
-                                    vocalCount++;
-                                }
-                            }
-                            if (vocalCount >= 5) return;
-                        }
+                int idx = AcquireVoiceIndex(isVocal, cue);
+                if (idx < 0) return;
 
-                        int idx = AcquireVoiceIndex(isVocal, cue);
-                        if (idx < 0) return;
+                float pitch = pitchScale * (1f + UnityEngine.Random.Range(-pitchVar, pitchVar));
+                float vol = Mathf.Clamp01(baseCueVol * audioConfig.SfxVolume * audioConfig.MasterVolume * volumeScale);
+                float cutoff = 22000f;
 
-                        float pitch = pitchScale * (1f + UnityEngine.Random.Range(-cueSet.pitchVariation, cueSet.pitchVariation));
-                        float vol = Mathf.Clamp01(cueSet.volume * audioConfig.SfxVolume * audioConfig.MasterVolume * volumeScale);
-                        float cutoff = 22000f;
-
-                        if (spatial && listener != null)
-                        {
-                            if (IsOccludedByWall(playPos + Vector3.up * 0.9f, listenerPos))
-                            {
-                                vol *= audioConfig.OcclusionVolumeScale;
-                                cutoff = audioConfig.OcclusionCutoffHz;
-                            }
-                        }
-
-                        ref PooledVoice v = ref voices[idx];
-                        v.Cue = cue;
-                        v.BaseVolume = vol;
-                        v.IsSpatial = spatial;
-
-                        v.Source.Stop();
-                        v.Source.transform.position = playPos;
-                        v.Source.clip = clip;
-                        v.Source.spatialBlend = spatial ? 1f : 0f;
-                        v.Source.pitch = Mathf.Clamp(pitch, 0.5f, 1.8f);
-                        v.Source.volume = vol;
-                        v.Source.priority = isVocal ? 160 : (cue == SfxCue.UI ? 64 : 110);
-                        if (v.Filter != null) v.Filter.cutoffFrequency = cutoff;
-                        v.Source.Play();
-                        return;
+                if (spatial && listener != null)
+                {
+                    if (IsOccludedByWall(playPos + Vector3.up * 0.9f, listenerPos))
+                    {
+                        vol *= audioConfig.OcclusionVolumeScale;
+                        cutoff = audioConfig.OcclusionCutoffHz;
                     }
                 }
+
+                ref PooledVoice v = ref voices[idx];
+                v.Cue = cue;
+                v.BaseVolume = vol;
+                v.IsSpatial = spatial;
+
+                v.Source.Stop();
+                v.Source.transform.position = playPos;
+                v.Source.clip = clip;
+                v.Source.spatialBlend = spatial ? 1f : 0f;
+                v.Source.pitch = Mathf.Clamp(pitch, 0.5f, 1.8f);
+                v.Source.volume = vol;
+                v.Source.priority = isVocal ? 160 : (cue == SfxCue.UI ? 64 : 110);
+                if (v.Filter != null) v.Filter.cutoffFrequency = cutoff;
+                v.Source.Play();
+                return;
             }
 
             if (audioConfig.EnableProceduralToneFallback)
@@ -554,6 +598,109 @@ namespace DeadDepths.Audio
             {
                 voices[0].Source.pitch = 1.0f + ((int)cue % 5) * 0.1f;
             }
+        }
+
+        private void EnsureProceduralWeaponClips()
+        {
+            if (proceduralWeaponClips.Count > 0) return;
+
+            proceduralWeaponClips[SfxCue.PistolShot] = CreatePistolShotClip();
+            proceduralWeaponClips[SfxCue.MacheteSlash] = CreateMacheteSlashClip();
+            proceduralWeaponClips[SfxCue.PistolReload] = CreatePistolReloadClip();
+            proceduralWeaponClips[SfxCue.PistolDryFire] = CreatePistolDryFireClip();
+        }
+
+        private static AudioClip CreatePistolShotClip()
+        {
+            const int sampleRate = 44100;
+            const int lengthSamples = (int)(sampleRate * 0.24f);
+            float[] data = new float[lengthSamples];
+            System.Random rng = new System.Random(1911);
+
+            float lowPass = 0f;
+            for (int i = 0; i < lengthSamples; i++)
+            {
+                float t = i / (float)sampleRate;
+                float noise = (float)(rng.NextDouble() * 2.0 - 1.0);
+                // Sharp muzzle crack + low-mid punch + decaying tail
+                float crackEnv = Mathf.Exp(-t * 55f);
+                float bodyEnv = Mathf.Exp(-t * 24f);
+                float tailEnv = Mathf.Exp(-t * 11f);
+                float thump = Mathf.Sin(2f * Mathf.PI * Mathf.Lerp(190f, 58f, Mathf.Clamp01(t * 28f)) * t);
+                lowPass = Mathf.Lerp(lowPass, noise, 0.35f);
+                float sample = (noise * crackEnv * 0.85f) + (thump * bodyEnv * 0.65f) + (lowPass * tailEnv * 0.35f);
+                data[i] = Mathf.Clamp(sample * 0.9f, -1f, 1f);
+            }
+
+            AudioClip clip = AudioClip.Create("PCM_PistolShot", lengthSamples, 1, sampleRate, false);
+            clip.hideFlags = HideFlags.HideAndDontSave;
+            clip.SetData(data, 0);
+            return clip;
+        }
+
+        private static AudioClip CreateMacheteSlashClip()
+        {
+            const int sampleRate = 44100;
+            const int lengthSamples = (int)(sampleRate * 0.16f);
+            float[] data = new float[lengthSamples];
+            System.Random rng = new System.Random(707);
+
+            float prev = 0f;
+            for (int i = 0; i < lengthSamples; i++)
+            {
+                float t = i / (float)sampleRate;
+                float n = (float)(rng.NextDouble() * 2.0 - 1.0);
+                float hp = n - prev * 0.65f;
+                prev = n;
+                float env = Mathf.Sin(Mathf.Clamp01(t / 0.16f) * Mathf.PI) * Mathf.Exp(-t * 10f);
+                data[i] = Mathf.Clamp(hp * env * 0.7f, -1f, 1f);
+            }
+
+            AudioClip clip = AudioClip.Create("PCM_MacheteSlash", lengthSamples, 1, sampleRate, false);
+            clip.hideFlags = HideFlags.HideAndDontSave;
+            clip.SetData(data, 0);
+            return clip;
+        }
+
+        private static AudioClip CreatePistolReloadClip()
+        {
+            const int sampleRate = 44100;
+            const int lengthSamples = (int)(sampleRate * 0.25f);
+            float[] data = new float[lengthSamples];
+            System.Random rng = new System.Random(45);
+
+            for (int i = 0; i < lengthSamples; i++)
+            {
+                float t = i / (float)sampleRate;
+                float click1 = Mathf.Exp(-Mathf.Abs(t - 0.03f) * 180f) * Mathf.Sin(2f * Mathf.PI * 1450f * t);
+                float click2 = Mathf.Exp(-Mathf.Abs(t - 0.16f) * 150f) * Mathf.Sin(2f * Mathf.PI * 2100f * t);
+                float grit = (float)(rng.NextDouble() * 2.0 - 1.0) * (Mathf.Exp(-Mathf.Abs(t - 0.03f) * 120f) + Mathf.Exp(-Mathf.Abs(t - 0.16f) * 110f)) * 0.25f;
+                data[i] = Mathf.Clamp((click1 + click2) * 0.6f + grit, -1f, 1f);
+            }
+
+            AudioClip clip = AudioClip.Create("PCM_PistolReload", lengthSamples, 1, sampleRate, false);
+            clip.hideFlags = HideFlags.HideAndDontSave;
+            clip.SetData(data, 0);
+            return clip;
+        }
+
+        private static AudioClip CreatePistolDryFireClip()
+        {
+            const int sampleRate = 44100;
+            const int lengthSamples = (int)(sampleRate * 0.06f);
+            float[] data = new float[lengthSamples];
+            for (int i = 0; i < lengthSamples; i++)
+            {
+                float t = i / (float)sampleRate;
+                float env = Mathf.Exp(-t * 110f);
+                float sig = (Mathf.Sin(2f * Mathf.PI * 2400f * t) + 0.5f * Mathf.Sin(2f * Mathf.PI * 3800f * t)) * env;
+                data[i] = Mathf.Clamp(sig * 0.55f, -1f, 1f);
+            }
+
+            AudioClip clip = AudioClip.Create("PCM_PistolDryFire", lengthSamples, 1, sampleRate, false);
+            clip.hideFlags = HideFlags.HideAndDontSave;
+            clip.SetData(data, 0);
+            return clip;
         }
     }
 }

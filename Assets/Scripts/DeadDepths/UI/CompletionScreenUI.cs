@@ -263,6 +263,8 @@ namespace DeadDepths.UI
             float clearTime = gm != null ? gm.LastLevelClearTime : 0f;
             float perf = gm != null ? gm.LastEvaluatedPerfScore : 0.5f;
             string nextTier = gm != null ? gm.LastEvaluatedTier.ToString() : "Balanced";
+            var diff = DifficultyController.Instance ?? FindAnyObjectByType<DifficultyController>();
+            float diffIndex = diff != null ? diff.DifficultyIndex : (gm != null ? gm.LastEvaluatedDifficultyIndex : 0.20f);
 
             string rank = GetRankForScore(perf);
             Color rankCol = rank == "S" ? new Color(1f, 0.82f, 0.22f)
@@ -276,7 +278,7 @@ namespace DeadDepths.UI
             if (uguiTotalScore != null) uguiTotalScore.text = $"TOTAL RUN SCORE: {totalScore}";
             if (uguiNewHighBadge != null) uguiNewHighBadge.gameObject.SetActive(gm != null && gm.IsNewHighScore);
 
-            var tracker = PlayerPerformanceTracker.Instance;
+            var tracker = PlayerPerformanceTracker.Instance ?? FindAnyObjectByType<PlayerPerformanceTracker>();
             float hpPct = tracker != null && tracker.MaxHealth > 0f ? (tracker.CurrentHealth / tracker.MaxHealth) * 100f : 100f;
             float dmgTaken = tracker != null ? tracker.DamageReceived : 0f;
             float resUsed = tracker != null ? tracker.ResourcesConsumed : 0f;
@@ -294,7 +296,7 @@ namespace DeadDepths.UI
 
             if (uguiDdaNext != null)
             {
-                uguiDdaNext.text = $"NEXT SECTOR DDA ADAPTATION TIER: {nextTier.ToUpperInvariant()}";
+                uguiDdaNext.text = $"NEXT SECTOR DIFFICULTY: {nextTier.ToUpperInvariant()} (D={diffIndex:F2})";
             }
         }
 
@@ -336,7 +338,7 @@ namespace DeadDepths.UI
 
             GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), texBackdrop);
 
-            float panelW = 500f;
+            float panelW = 560f;
             float panelH = 400f;
             float px = (Screen.width - panelW) * 0.5f;
             float py = (Screen.height - panelH) * 0.5f;
@@ -358,6 +360,8 @@ namespace DeadDepths.UI
             int levelCrates = gm != null ? gm.LevelCratesOpened : 0;
             float clearTime = gm != null ? gm.LastLevelClearTime : 0f;
             string nextTier = gm != null ? gm.LastEvaluatedTier.ToString() : "Balanced";
+            var diff = DifficultyController.Instance ?? FindAnyObjectByType<DifficultyController>();
+            float diffIndex = diff != null ? diff.DifficultyIndex : (gm != null ? gm.LastEvaluatedDifficultyIndex : 0.20f);
 
             float rowY = py + 94f;
             float rowStep = 30f;
@@ -366,7 +370,7 @@ namespace DeadDepths.UI
             DrawScoreRow(px + 36f, rowY, panelW - 72f, "Sectors Cleared", $"{levelsCleared}"); rowY += rowStep;
             DrawScoreRow(px + 36f, rowY, panelW - 72f, "Zombies Eliminated", $"{totalKills} total ({levelKills} this sector)"); rowY += rowStep;
             DrawScoreRow(px + 36f, rowY, panelW - 72f, "Supplies Crates Opened", $"{totalCrates} total ({levelCrates} this sector)"); rowY += rowStep;
-            DrawScoreRow(px + 36f, rowY, panelW - 72f, "Extraction Time / Next DDA Tier", $"{clearTime:F1}s  |  {nextTier}");
+            DrawScoreRow(px + 36f, rowY, panelW - 72f, "Extraction Time / Next DDA", $"{clearTime:F1}s  |  {nextTier} (D={diffIndex:F2})");
 
             float btnW = screenConfig.ButtonWidth;
             float btnH = screenConfig.ButtonHeight;
@@ -402,13 +406,13 @@ namespace DeadDepths.UI
         {
             if (highlight)
             {
-                GUI.Label(new Rect(x, y, w * 0.58f, 26f), label, hlRowLabelStyle);
-                GUI.Label(new Rect(x + w * 0.58f, y, w * 0.42f, 26f), value, hlRowValueStyle);
+                GUI.Label(new Rect(x, y, w * 0.48f, 26f), label, hlRowLabelStyle);
+                GUI.Label(new Rect(x + w * 0.48f, y, w * 0.52f, 26f), value, hlRowValueStyle);
             }
             else
             {
-                GUI.Label(new Rect(x, y, w * 0.58f, 26f), label, rowLabelStyle);
-                GUI.Label(new Rect(x + w * 0.58f, y, w * 0.42f, 26f), value, rowValueStyle);
+                GUI.Label(new Rect(x, y, w * 0.48f, 26f), label, rowLabelStyle);
+                GUI.Label(new Rect(x + w * 0.48f, y, w * 0.52f, 26f), value, rowValueStyle);
             }
         }
 
@@ -453,7 +457,8 @@ namespace DeadDepths.UI
                 {
                     alignment = TextAnchor.MiddleRight,
                     fontSize = 13,
-                    fontStyle = FontStyle.Bold
+                    fontStyle = FontStyle.Bold,
+                    wordWrap = false
                 };
                 rowValueStyle.normal.textColor = screenConfig.TextColor;
             }

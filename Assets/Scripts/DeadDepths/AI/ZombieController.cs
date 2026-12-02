@@ -70,6 +70,7 @@ namespace DeadDepths.AI
         public Vector3 CurrentPatrolTarget => currentPatrolTarget;
         public bool HasPatrolTarget => hasPatrolTarget;
         public bool HasLineOfSightToPlayer { get; private set; }
+        public bool IsAimOutlined { get; private set; }
 
         public string CurrentTargetLabel
         {
@@ -222,6 +223,7 @@ namespace DeadDepths.AI
 
         private void OnDestroy()
         {
+            activeZombies.Remove(this);
             CleanupAccessories();
         }
 
@@ -285,6 +287,13 @@ namespace DeadDepths.AI
             hasPatrolTarget = false;
             corpseTimer = 0f;
             hasRegisteredEncounter = false;
+            IsAimOutlined = false;
+
+            activeZombies.RemoveAll(z => z == null);
+            if (!activeZombies.Contains(this))
+            {
+                activeZombies.Add(this);
+            }
 
             AttachArchetypeAccessories(arch);
             childRenderers = GetComponentsInChildren<Renderer>();
@@ -449,6 +458,49 @@ namespace DeadDepths.AI
                 propBlock.SetColor("_BaseColor", c);
                 propBlock.SetColor("_Color", c);
                 r.SetPropertyBlock(propBlock);
+            }
+        }
+
+        private Color GetCurrentRestTint()
+        {
+            return IsAimOutlined
+                ? Color.Lerp(baseTintColor, new Color(1.0f, 0.72f, 0.28f), 0.55f)
+                : baseTintColor;
+        }
+
+        /// <summary>
+        /// Highlights or unhighlights this zombie with a PZ-inspired warm Aim Outline tint
+        /// when targeted by the player's RMB Aim stance.
+        /// </summary>
+        public void SetAimOutlined(bool outlined)
+        {
+            if (IsDead) outlined = false;
+            if (IsAimOutlined == outlined) return;
+            IsAimOutlined = outlined;
+            if (hitFlashRoutine == null)
+            {
+                ApplyRendererColor(GetCurrentRestTint());
+            }
+        }
+
+        /// <summary>
+        /// Alerts idle/searching zombies to investigate a gunshot or loud noise at noisePos.
+        /// </summary>
+        public void AlertToNoise(Vector3 noisePos)
+        {
+            if (IsDead) return;
+            if (GameManager.Instance != null && GameManager.Instance.IsInMainMenu) return;
+
+            if (CurrentState == ZombieState.IdlePatrol)
+            {
+                lastKnownPlayerPos = noisePos;
+                TransitionToState(ZombieState.Search, "Gunshot noise");
+            }
+            else if (CurrentState == ZombieState.Search)
+            {
+                lastKnownPlayerPos = noisePos;
+                stateTimer = 0f;
+                nextPathUpdateTime = 0f;
             }
         }
 
@@ -1188,7 +1240,7 @@ namespace DeadDepths.AI
             });
         }
 
-        public void TakeDamage(float amount, Vector3? attackerPos = null)
+        public void TakeDamage(float amount, Vector3? attackerPos = null, float knockbackDistance = 0.35f)
         {
             if (IsDead) return;
 
@@ -1215,7 +1267,7 @@ namespace DeadDepths.AI
                 if (kbDir.sqrMagnitude > 0.001f)
                 {
                     Vector3 kbNorm = kbDir.normalized;
-                    float kbDist = 0.35f;
+                    float kbDist = Mathf.Max(0f, knockbackDistance);
                     if (agent != null && agent.enabled && agent.isOnNavMesh)
                     {
                         agent.Move(kbNorm * kbDist);
@@ -1275,7 +1327,7 @@ namespace DeadDepths.AI
         {
             ApplyRendererColor(new Color(1f, 0.25f, 0.25f));
             yield return new WaitForSeconds(0.10f);
-            ApplyRendererColor(baseTintColor);
+            ApplyRendererColor(GetCurrentRestTint());
             hitFlashRoutine = null;
         }
 
@@ -1291,6 +1343,7 @@ namespace DeadDepths.AI
                 StopCoroutine(hitFlashRoutine);
                 hitFlashRoutine = null;
             }
+            IsAimOutlined = false;
             ApplyRendererColor(baseTintColor);
             if (chargerTelegraph != null)
             {

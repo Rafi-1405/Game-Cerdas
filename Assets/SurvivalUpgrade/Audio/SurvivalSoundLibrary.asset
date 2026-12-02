@@ -181,3 +181,27 @@ MonoBehaviour:
     volume: 0.3
     pitchVariation: 0
     spatial: 0
+  - cue: 22
+    clips:
+    - {fileID: 8300000, guid: f06c4042eb6e6714099306008fd6c249, type: 3}
+    - {fileID: 8300000, guid: fbb12e5becd8c4645819c0e46059d66f, type: 3}
+    volume: 0.45
+    pitchVariation: 0.08
+    spatial: 1
+  - cue: 24
+    clips:
+    - {fileID: 8300000, guid: 36e1feb07e900fd4ab65ecbd0bc743a8, type: 3}
+    volume: 0.42
+    pitchVariation: 0.05
+    spatial: 1
+  - cue: 25
+    clips:
+    - {fileID: 8300000, guid: b4b821e082766d64a9a8940fa33dd143, type: 3}
+    volume: 0.48
+    pitchVariation: 0.04
+    spatial: 1
+  - cue: 23
+    clips: []
+    volume: 0.68
+    pitchVariation: 0.06
+    spatial: 1

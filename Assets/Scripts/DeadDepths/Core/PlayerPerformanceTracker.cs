@@ -14,13 +14,13 @@ namespace DeadDepths.Core
         public class Config
         {
             [Tooltip("Base target time to complete Sector 1 before per-sector scaling (seconds).")]
-            public float BaseTargetCompletionTime = 75f;
+            public float BaseTargetCompletionTime = 85f;
 
             [Tooltip("Additional target time allowance per sector (seconds).")]
-            public float TargetTimePerSector = 15f;
+            public float TargetTimePerSector = 12f;
 
             [Tooltip("Base expected damage threshold before per-sector scaling.")]
-            public float BaseDamageThreshold = 80f;
+            public float BaseDamageThreshold = 75f;
 
             [Tooltip("Additional damage threshold allowance per sector.")]
             public float DamageThresholdPerSector = 10f;
@@ -83,9 +83,9 @@ namespace DeadDepths.Core
         private void ApplyFallbackDefaults()
         {
             if (trackerConfig == null) trackerConfig = new Config();
-            if (trackerConfig.BaseTargetCompletionTime <= 0f) trackerConfig.BaseTargetCompletionTime = 75f;
-            if (trackerConfig.TargetTimePerSector < 0f) trackerConfig.TargetTimePerSector = 15f;
-            if (trackerConfig.BaseDamageThreshold <= 0f) trackerConfig.BaseDamageThreshold = 80f;
+            if (trackerConfig.BaseTargetCompletionTime <= 0f) trackerConfig.BaseTargetCompletionTime = 85f;
+            if (trackerConfig.TargetTimePerSector < 0f) trackerConfig.TargetTimePerSector = 12f;
+            if (trackerConfig.BaseDamageThreshold <= 0f) trackerConfig.BaseDamageThreshold = 75f;
             if (trackerConfig.DamageThresholdPerSector < 0f) trackerConfig.DamageThresholdPerSector = 10f;
             if (trackerConfig.ResourceBudget <= 0f) trackerConfig.ResourceBudget = 3.0f;
         }

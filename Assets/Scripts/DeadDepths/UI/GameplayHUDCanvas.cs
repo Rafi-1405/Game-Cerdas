@@ -49,6 +49,12 @@ namespace DeadDepths.UI
         private readonly TMP_Text[] beltCountTexts = new TMP_Text[3];
         private readonly Image[] beltSlotFrames = new Image[3];
 
+        // Bottom-Right Weapon Card
+        private Image weaponIconImg;
+        private TMP_Text weaponNameText, weaponAmmoText, weaponStatusText;
+        private GameObject weaponReloadTrack;
+        private Image weaponReloadFill;
+
         // Top-Left Objective
         private TMP_Text objTitleText, objDetailText, objDistText;
 
@@ -103,6 +109,10 @@ namespace DeadDepths.UI
         private float lastVignetteAlpha = -1f;
         private int lastDeathScore = -1;
         private int lastDeathSector = -1;
+        private int lastWeaponType = -1;
+        private int lastMagAmmo = -1;
+        private int lastReserveAmmo = -1;
+        private int lastWeaponStatusCode = -1;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStatics()
@@ -301,6 +311,59 @@ namespace DeadDepths.UI
             CreateBeltSlot(beltRoot, 0, "[1]", "BANDAGE", DeadDepthsUIArtFactory.IconBandage, -84f);
             CreateBeltSlot(beltRoot, 1, "[2]", "MEDKIT", DeadDepthsUIArtFactory.IconMedkit, 0f);
             CreateBeltSlot(beltRoot, 2, "[3]", "ADREN", DeadDepthsUIArtFactory.IconAdrenaline, 84f);
+
+            // 5b. Bottom-Right WeaponCard (Machete <-> Tactical Pistol, Reload Progress, [Q] Swap)
+            var weaponCard = uiRoot.CreatePanel(rootRt, "WeaponCard",
+                new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(-24f, 22f), new Vector2(364f, 106f),
+                DeadDepthsUIArtFactory.ChamferedCardSprite, Color.white, false);
+
+            var iconBox = uiRoot.CreatePanel(weaponCard, "WeaponIconBg",
+                new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(14f, 0f), new Vector2(64f, 64f),
+                DeadDepthsUIArtFactory.BarTrackSprite, new Color(0.12f, 0.15f, 0.20f, 0.96f), false);
+
+            weaponIconImg = uiRoot.CreateImage(iconBox, "WeaponIcon",
+                new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(50f, 50f),
+                DeadDepthsUIArtFactory.IconMachete, Color.white, false);
+
+            weaponNameText = uiRoot.CreateText(weaponCard, "WeaponName", "MACHETE // MELEE", 13.5f, FontStyles.Bold,
+                new Color(0.95f, 0.85f, 0.42f), TextAlignmentOptions.Left,
+                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0f, 1f), new Vector2(88f, -12f), new Vector2(-186f, 22f));
+            weaponNameText.textWrappingMode = TextWrappingModes.NoWrap;
+            weaponNameText.overflowMode = TextOverflowModes.Ellipsis;
+
+            uiRoot.CreateButton(weaponCard, "SwapWeaponBtn", "[Q] SWAP", 11f,
+                new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-12f, -10f), new Vector2(82f, 24f),
+                new Color(0.14f, 0.20f, 0.28f, 0.96f), new Color(0.24f, 0.34f, 0.48f, 1f), () =>
+                {
+                    if (boundPlayer != null && !boundPlayer.IsDead && !boundPlayer.IsDodging && !boundPlayer.IsInteractingWithCrate &&
+                        (GameManager.Instance == null || (!GameManager.Instance.IsPaused && !GameManager.Instance.IsInMainMenu)))
+                    {
+                        boundPlayer.ToggleWeapon();
+                    }
+                });
+
+            weaponAmmoText = uiRoot.CreateText(weaponCard, "WeaponAmmo", "STAMINA MELEE", 21f, FontStyles.Bold,
+                new Color(0.95f, 0.97f, 1f), TextAlignmentOptions.Left,
+                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0f, 1f), new Vector2(88f, -38f), new Vector2(-104f, 28f));
+
+            weaponStatusText = uiRoot.CreateText(weaponCard, "WeaponStatus", "2-TARGET ARC  |  COST 8 STAM", 11f, FontStyles.Bold,
+                new Color(0.62f, 0.74f, 0.86f), TextAlignmentOptions.Left,
+                new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0f, 0f), new Vector2(88f, 12f), new Vector2(-104f, 18f));
+
+            var reloadTrackRt = uiRoot.CreatePanel(weaponCard, "ReloadBarTrack",
+                new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0f, 0f), new Vector2(88f, 10f), new Vector2(-104f, 8f),
+                DeadDepthsUIArtFactory.BarTrackSprite, Color.white, false);
+            weaponReloadTrack = reloadTrackRt.gameObject;
+
+            weaponReloadFill = uiRoot.CreateImage(reloadTrackRt, "ReloadBarFill",
+                Vector2.zero, Vector2.one, new Vector2(0f, 0.5f), Vector2.zero, Vector2.zero,
+                DeadDepthsUIArtFactory.BarFillSprite, new Color(0.95f, 0.78f, 0.25f, 1f), false);
+            weaponReloadFill.rectTransform.offsetMin = new Vector2(1.5f, 1.5f);
+            weaponReloadFill.rectTransform.offsetMax = new Vector2(-1.5f, -1.5f);
+            weaponReloadFill.type = Image.Type.Filled;
+            weaponReloadFill.fillMethod = Image.FillMethod.Horizontal;
+            weaponReloadFill.fillAmount = 0f;
+            weaponReloadTrack.SetActive(false);
 
             // 6. Crate Search Prompt & Radial Ring
             var crateRt = uiRoot.CreatePanel(rootRt, "CratePromptPanel",
@@ -545,6 +608,7 @@ namespace DeadDepths.UI
             UpdateVitalsAndBadges();
             UpdateObjectiveAndHeader();
             UpdateBelt();
+            UpdateWeaponCard();
             UpdateCrateAndExtractionOverlays();
             UpdateMinimap();
         }
@@ -565,6 +629,10 @@ namespace DeadDepths.UI
                 lastFlashlightState = -1;
                 lastHpInt = -1;
                 lastStamPct = -1;
+                lastWeaponType = -1;
+                lastMagAmmo = -1;
+                lastReserveAmmo = -1;
+                lastWeaponStatusCode = -1;
                 if (boundPlayer != null)
                 {
                     lastRecordedHp = boundPlayer.CurrentHealth;
@@ -786,6 +854,122 @@ namespace DeadDepths.UI
                 }
             }
             if (beltCooldownOverlays[i] != null) beltCooldownOverlays[i].fillAmount = cdRatio;
+        }
+
+        public void SyncWeaponCardNow()
+        {
+            BindPlayerIfNeeded();
+            UpdateWeaponCard();
+        }
+
+        private void UpdateWeaponCard()
+        {
+            if (boundPlayer == null || weaponNameText == null) return;
+
+            var gm = GameManager.Instance;
+            int weaponInt = (int)boundPlayer.ActiveWeapon;
+            int mag = gm != null ? gm.PistolMagAmmo : 15;
+            int res = gm != null ? gm.PistolReserveAmmo : 15;
+            bool reloading = boundPlayer.IsReloadingPistol;
+
+            int statusCode;
+            if (boundPlayer.ActiveWeapon == WeaponType.Machete)
+            {
+                bool fatigued = !boundPlayer.IsGodMode && boundPlayer.CurrentStamina < boundPlayer.PlayerConfig.MacheteStaminaCost;
+                statusCode = fatigued ? 10 : 11;
+            }
+            else
+            {
+                if (reloading) statusCode = 20;
+                else if (mag <= 0 && res <= 0) statusCode = 21;
+                else if (mag <= 0) statusCode = 22;
+                else if (boundPlayer.IsAiming && boundPlayer.AimStabilizeRatio > 0.85f) statusCode = 23;
+                else statusCode = 24;
+            }
+
+            bool weaponChanged = weaponInt != lastWeaponType;
+            if (weaponChanged)
+            {
+                lastWeaponType = weaponInt;
+                if (boundPlayer.ActiveWeapon == WeaponType.Machete)
+                {
+                    if (weaponIconImg != null) weaponIconImg.sprite = DeadDepthsUIArtFactory.IconMachete;
+                    weaponNameText.text = "MACHETE // MELEE";
+                    weaponNameText.color = new Color(0.95f, 0.85f, 0.42f);
+                }
+                else
+                {
+                    if (weaponIconImg != null) weaponIconImg.sprite = DeadDepthsUIArtFactory.IconPistol;
+                    weaponNameText.text = "M9 TACTICAL PISTOL";
+                    weaponNameText.color = new Color(0.45f, 0.86f, 1.0f);
+                }
+            }
+
+            if (weaponChanged || mag != lastMagAmmo || res != lastReserveAmmo || statusCode != lastWeaponStatusCode)
+            {
+                lastMagAmmo = mag;
+                lastReserveAmmo = res;
+                lastWeaponStatusCode = statusCode;
+
+                if (boundPlayer.ActiveWeapon == WeaponType.Machete)
+                {
+                    weaponAmmoText.text = "STAMINA MELEE";
+                    weaponAmmoText.color = statusCode == 10
+                        ? new Color(1f, 0.65f, 0.25f)
+                        : new Color(0.95f, 0.97f, 1f);
+                }
+                else
+                {
+                    weaponAmmoText.text = $"{mag} / {res}";
+                    if (mag <= 0 && res <= 0) weaponAmmoText.color = new Color(0.95f, 0.24f, 0.22f);
+                    else if (mag <= 0) weaponAmmoText.color = new Color(1f, 0.65f, 0.22f);
+                    else weaponAmmoText.color = new Color(0.95f, 0.97f, 1f);
+                }
+
+                if (weaponStatusText != null)
+                {
+                    switch (statusCode)
+                    {
+                        case 10:
+                            weaponStatusText.text = "FATIGUED SWING (0.65x DMG)";
+                            weaponStatusText.color = new Color(1f, 0.65f, 0.25f);
+                            break;
+                        case 11:
+                            weaponStatusText.text = "[LMB] SLASH  |  MAX 2 HIT";
+                            weaponStatusText.color = new Color(0.62f, 0.74f, 0.86f);
+                            break;
+                        case 20:
+                            weaponStatusText.text = "RELOADING MAGAZINE...";
+                            weaponStatusText.color = new Color(0.95f, 0.82f, 0.30f);
+                            break;
+                        case 21:
+                            weaponStatusText.text = "NO AMMO  |  PRESS [Q] MACHETE";
+                            weaponStatusText.color = new Color(0.95f, 0.28f, 0.24f);
+                            break;
+                        case 22:
+                            weaponStatusText.text = "MAG EMPTY  |  PRESS [R] RELOAD";
+                            weaponStatusText.color = new Color(1f, 0.68f, 0.25f);
+                            break;
+                        case 23:
+                            weaponStatusText.text = "AIM LOCKED  |  [R] RELOAD";
+                            weaponStatusText.color = new Color(0.38f, 0.96f, 0.58f);
+                            break;
+                        default:
+                            weaponStatusText.text = "[RMB] STABILIZE  |  [R] RELOAD";
+                            weaponStatusText.color = new Color(0.62f, 0.74f, 0.86f);
+                            break;
+                    }
+                }
+            }
+
+            if (weaponReloadTrack != null)
+            {
+                if (weaponReloadTrack.activeSelf != reloading) weaponReloadTrack.SetActive(reloading);
+                if (weaponStatusText != null && weaponStatusText.gameObject.activeSelf == reloading)
+                    weaponStatusText.gameObject.SetActive(!reloading);
+                if (reloading && weaponReloadFill != null)
+                    weaponReloadFill.fillAmount = boundPlayer.PistolReloadProgress;
+            }
         }
 
         private void UpdateCrateAndExtractionOverlays()

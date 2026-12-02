@@ -27,6 +27,8 @@ namespace DeadDepths.UI
         public static Sprite IconFlashlight { get; private set; }
         public static Sprite IconHelipad { get; private set; }
         public static Sprite IconAim { get; private set; }
+        public static Sprite IconMachete { get; private set; }
+        public static Sprite IconPistol { get; private set; }
 
         public static void EnsureInitialized()
         {
@@ -48,6 +50,8 @@ namespace DeadDepths.UI
             IconFlashlight = CreateFlashlightIcon();
             IconHelipad = CreateHelipadIcon();
             IconAim = CreateAimIcon();
+            IconMachete = CreateMacheteIcon();
+            IconPistol = CreatePistolIcon();
         }
 
         public static void DisposeAll()
@@ -77,6 +81,8 @@ namespace DeadDepths.UI
             IconFlashlight = null;
             IconHelipad = null;
             IconAim = null;
+            IconMachete = null;
+            IconPistol = null;
         }
 
         private static Texture2D NewTexture(int w, int h, FilterMode filter = FilterMode.Bilinear)
@@ -416,6 +422,60 @@ namespace DeadDepths.UI
                 bool tickV = Mathf.Abs(p.x) < 1.8f && Mathf.Abs(p.y) > 8f && Mathf.Abs(p.y) < 24f;
                 bool dot = dist < 3f;
                 if (ring || tickH || tickV || dot) return new Color(1f, 0.85f, 0.35f, 1f);
+                return Color.clear;
+            });
+        }
+
+        private static Sprite CreateMacheteIcon()
+        {
+            return DrawIcon(64, (x, y) =>
+            {
+                Vector2 p = new Vector2(x - 32f, y - 32f);
+                // Rotate 45 deg so machete runs bottom-left to top-right
+                float rad = -45f * Mathf.Deg2Rad;
+                Vector2 rp = new Vector2(p.x * Mathf.Cos(rad) - p.y * Mathf.Sin(rad), p.x * Mathf.Sin(rad) + p.y * Mathf.Cos(rad));
+
+                // Handle: rp.x in [-24, -10], |rp.y| < 2.6
+                bool handle = rp.x >= -24f && rp.x < -10f && Mathf.Abs(rp.y) <= 2.6f;
+                // Guard: rp.x in [-10, -7], |rp.y| < 5.5
+                bool guard = rp.x >= -10f && rp.x <= -7f && Mathf.Abs(rp.y) <= 5.5f;
+                // Blade: widens toward tip (clip-point) from -7 to +24
+                bool inBladeX = rp.x > -7f && rp.x <= 24f;
+                if (inBladeX)
+                {
+                    float t = (rp.x + 7f) / 31f;
+                    float topY = t < 0.80f ? 3.2f : Mathf.Lerp(3.2f, 0.5f, (t - 0.80f) / 0.20f);
+                    float botY = t < 0.72f ? Mathf.Lerp(-2.8f, -6.2f, t / 0.72f) : Mathf.Lerp(-6.2f, 0.5f, (t - 0.72f) / 0.28f);
+                    if (rp.y >= botY && rp.y <= topY)
+                    {
+                        return rp.y > 0.5f ? new Color(0.75f, 0.82f, 0.90f, 1f) : new Color(0.92f, 0.96f, 1f, 1f);
+                    }
+                }
+                if (guard) return new Color(0.65f, 0.68f, 0.72f, 1f);
+                if (handle) return new Color(0.58f, 0.36f, 0.20f, 1f);
+                return Color.clear;
+            });
+        }
+
+        private static Sprite CreatePistolIcon()
+        {
+            return DrawIcon(64, (x, y) =>
+            {
+                Vector2 p = new Vector2(x - 32f, y - 32f);
+                // Side profile pistol pointing +X
+                bool slide = p.x >= -18f && p.x <= 22f && p.y >= 4f && p.y <= 12f;
+                bool frame = p.x >= -16f && p.x <= 20f && p.y >= 1f && p.y < 4f;
+                bool frontSight = p.x >= 18f && p.x <= 21f && p.y > 12f && p.y <= 14.5f;
+                // Angled grip extending down-left
+                float gripCenterX = -12f + (p.y - 1f) * 0.26f;
+                bool grip = p.y >= -17f && p.y < 1f && Mathf.Abs(p.x - gripCenterX) <= 4.2f;
+                // Trigger guard
+                bool guardBot = p.x >= -6f && p.x <= 4f && p.y >= -6f && p.y <= -4f;
+                bool guardFront = p.x >= 2f && p.x <= 4.2f && p.y >= -6f && p.y <= 1f;
+
+                if (frontSight) return new Color(0.32f, 0.96f, 0.50f, 1f);
+                if (slide) return new Color(0.82f, 0.86f, 0.92f, 1f);
+                if (frame || grip || guardBot || guardFront) return new Color(0.55f, 0.60f, 0.68f, 1f);
                 return Color.clear;
             });
         }
