@@ -1,6 +1,6 @@
 # Dead Depths (`DeadDepths`)
 
-**3D Isometric Zombie-Survival Dungeon Crawler** dengan **Multi-Cluster Procedural Content Generation (PCG)**, **5-Metric Dynamic Difficulty Adjustment (DDA)**, dan **Multi-Archetype FSM Game AI** menggunakan **Unity 6 (`6000.6.0f1`) + Universal Render Pipeline (URP)**.
+**3D Isometric Zombie-Survival Dungeon Crawler** dengan **Multi-Cluster Procedural Content Generation (PCG)**, **Continuous 5-Metric Dynamic Difficulty Adjustment (DDA)**, **Multi-Archetype FSM + NavMesh Game AI**, dan **Machine Learning (Unity ML-Agents PPO `ZombieTacticalBrain.onnx`)** menggunakan **Unity 6 (`6000.6.0f1`) + Universal Render Pipeline (URP)**.
 
 ---
 
@@ -12,11 +12,13 @@
    - Cluster `Start` dan `Evacuation` ditempatkan pada jarak terjauh, disertai *abandoned structures*, *supplies crates*, *muddy patches*, *breakable/unbreakable blockers*, dan bingkai hutan prosedural.
    - Divalidasi oleh **BFS Connectivity Validator** (`WorldValidator`) sebelum runtime **NavMesh Baking** (`NavMeshRuntimeBaker`).
 
-2. **3 Archetype Zombie AI + Shared FSM (`ZombieController.cs`):**
-   - **Walker** (`HP 80`, `Speed 3.5 m/s`): *Melee* dengan deteksi LOS & jarak serang `2.0m`.
-   - **Spitter** (`HP 60`, `Speed 6.2 m/s`): Serangan jarak jauh `10.0m` dengan fase *Preparation (`1.0s`)*, proyektil `SpitterProjectile` (`18 m/s`, `15 dmg`, dapat menghancurkan barikade *breakable*), dan *Recovery (`3.0s`)*.
-   - **Charger** (`HP 160`, `Speed 2.4 m/s`, skala `1.3x`): Aktivasi `9.0m`, fase *TelegraphTracking (`3.0s`)* dengan garis merah `ChargerTelegraph`, *StepBack (`0.5s`)*, *Charging (`15 m/s`)* via `Physics.SphereCastAll`, dan *Stunned (`5.0s`)* jika menabrak tembok/pilar/pemain.
+2. **3 Archetype Zombie AI — Hybrid FSM + NavMesh + ML-Agents PPO (`ZombieController.cs` + `ZombieTacticalMLAgent.cs`):**
+   - **Walker** (`HP 80`, `Speed 3.5 m/s`): *Melee* dengan deteksi LOS & jarak serang `2.0m`; saat `Chase` menggunakan **`ZombieTacticalBrain.onnx`** (`InferenceOnly`) untuk memilih taktik real-time (*Flank Left/Right*, *Strafe-Evade*, *DirectApproach*) di atas `NavMesh.SamplePosition`.
+   - **Spitter** (`HP 60`, `Speed 6.2 m/s`): Serangan jarak jauh `10.0m` dengan fase *Preparation (`1.0s`)*, proyektil `SpitterProjectile` (`18 m/s`, `15 dmg`, menghancurkan barikade *breakable*), dan *Recovery (`3.0s`)*. Menggunakan **`ZombieTacticalBrain.onnx`** saat `Chase` **dan** `SpitterPhase.Recovery` (melakukan *kiting* & *strafe-evade* pada kecepatan `0.75x`, tidak lagi diam mematung saat Recovery).
+   - **Charger** (`HP 160`, `Speed 2.4 m/s`, skala `1.3x`): Tetap menggunakan FSM telegraph khusus (`9.0m` aktivasi, *TelegraphTracking `3.0s`* + `ChargerTelegraph`, *StepBack `0.5s`*, *Charging `15 m/s`* via `Physics.SphereCastAll`, *Stunned `5.0s`*) agar serangan garis lurusnya adil dan terbaca pemain.
+   - **Hybrid ML Control (`[F1]` Debug Mode):** Default **`ML AI: ON`**, dilengkapi tombol toggle real-time **`ML AI: ON / OFF`** serta label taktis cyan `[ML: KITE / FLANK_L / FLANK_R / EVADE / APPROACH]` untuk perbandingan langsung *Hybrid ML vs Classic FSM* (fallback otomatis ke FSM jika dimatikan atau tidak ada titik NavMesh valid).
    - **Shared FSM:** `IdlePatrol` $\leftrightarrow$ `Chase` $\leftrightarrow$ `Attack` $\rightarrow$ `Search` (menuju `LastKnownPlayerPos`) $\rightarrow$ `IdlePatrol` / `Dead`. *(Catatan: `ZombieState.Investigate` dicadangkan sebagai reserved enum — lihat [FINAL_PROJECT_DOCUMENTATION.md](./FINAL_PROJECT_DOCUMENTATION.md)).*
+   - **Praktikum 14 Lab (`MLAgents_MoveToTarget.unity`):** Tetap tersedia utuh melalui tombol **`ML-AGENTS LAB (RL)`** di Main Menu (`MoveToTarget_Baseline.onnx` vs `MoveToTarget_Modified.onnx`).
 
 3. **Dynamic Difficulty Adjustment (`PerformanceEvaluator.cs` + `DifficultyController.cs`):**
    - Mengevaluasi performa pemain pada akhir sektor menggunakan **5 metrik berbobot**:
@@ -68,8 +70,8 @@
 - **Unity Editor (`6000.6.0f1`):** Buka folder proyek `Game-Cerdas/`, buka scene `Assets/Scenes/DeadDepths.unity`, lalu tekan **Play**.
 - Untuk meregenerasi scene dari skrip editor: menu **`DeadDepths -> Build Main Scene`**.
 
-### 2. Menjalankan Automated Verification (`146` Assertions)
-- Di Unity Editor: menu **`DeadDepths -> Run Automated Verification`**.
+### 2. Menjalankan Automated Verification (`289` Assertions)
+- Di Unity Editor: menu **`DeadDepths -> Run Automated Verification`** (mencakup seluruh `269` test sistem inti + Praktikum 14 + **Test #31 Hybrid ML Tactical Zombie**).
 - Atau via Unity CLI Batchmode (pastikan Editor GUI sedang ditutup agar `Temp/UnityLockfile` tidak terkunci):
   ```powershell
   & "C:\_MySpace\Unity\6000.6.0f1\Editor\Unity.exe" -batchmode -quit `

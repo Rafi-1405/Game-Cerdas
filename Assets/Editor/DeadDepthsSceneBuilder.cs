@@ -5,6 +5,9 @@ using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
+using Unity.InferenceEngine;
+using Unity.MLAgents.Actuators;
+using Unity.MLAgents.Policies;
 using DeadDepths.Audio;
 using DeadDepths.Core;
 using DeadDepths.PCG;
@@ -499,6 +502,27 @@ namespace DeadDepths.Editor
             col.center = new Vector3(0f, 0.9f, 0f);
 
             root.AddComponent<ZombieController>();
+
+            // Attach Hybrid ML Tactical Combat Brain (InferenceOnly over NavMesh)
+            var mlAgent = root.AddComponent<ZombieTacticalMLAgent>();
+            mlAgent.MaxStep = 0;
+
+            var bp = root.GetComponent<BehaviorParameters>() ?? root.AddComponent<BehaviorParameters>();
+            bp.BehaviorName = ZombieTacticalMLAgent.TacticalBehaviorName;
+            bp.BrainParameters.VectorObservationSize = ZombieTacticalMLAgent.ObservationSize;
+            bp.BrainParameters.NumStackedVectorObservations = 1;
+            bp.BrainParameters.ActionSpec = ActionSpec.MakeDiscrete(ZombieTacticalMLAgent.DiscreteActionCount);
+
+            var tacticalModel = AssetDatabase.LoadAssetAtPath<ModelAsset>(ZombieTacticalMLAgent.TacticalModelAssetPath);
+            if (tacticalModel != null)
+            {
+                bp.Model = tacticalModel;
+                bp.BehaviorType = BehaviorType.InferenceOnly;
+            }
+            else
+            {
+                bp.BehaviorType = BehaviorType.HeuristicOnly;
+            }
 
             var modelFbx = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/CharacterUpgrade/Models/ZombieChar.fbx");
             if (modelFbx != null)

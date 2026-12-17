@@ -127,6 +127,41 @@ Item medis dari `SuppliesCrate` (`Medkit = 50 HP`, `Bandage = 20 HP`) masuk ke *
 - **URP See-Through (`ObstructionFadeController.cs`):** Melakukan `SphereCastAll` (`radius 0.6m`) dari kamera ke pemain (melewati `ParticleSystemRenderer`/`LineRenderer`); mengkloning material URP Opaque penghalang menjadi instance *Transparent* (`_Surface = 1`, `_Blend = 0`, `SrcAlpha/OneMinusSrcAlpha`, `_ZWrite = 0`, `_SURFACE_TYPE_TRANSPARENT`, `renderQueue = 3000`) saat alpha $< 1.0$, lalu mengembalikan `OriginalSharedMaterials` saat alpha kembali `1.0` dan membersihkan material transien pada `OnDestroy()`.
 - **Audio Feedback (`AudioManager.cs` & `DeadDepthsPlayerController.cs`):** Memutar ambient loop `SfxCue.Wind` pada `Start()`, langkah kaki `SfxCue.FootGrass` saat bergerak di tanah, serta SFX tempur/interaksi dari `SurvivalSoundLibrary.asset`.
 
+### 4.5 Pilar Ke-4: Hybrid FSM + NavMesh + ML Tactical Combat Brain (`ZombieTacticalMLAgent.cs`, `ZombieTacticalBrain.onnx`)
+Untuk melengkapi **FSM + NavMesh**, **PCG**, dan **Continuous DDA**, *DeadDepths* mengintegrasikan model **Reinforcement Learning PPO (`Unity ML-Agents 4.2.0` + `Unity.InferenceEngine 2.6.1`)** secara langsung pada gameplay inti:
+1. **Desain Hybrid Aman di Map PCG:**
+   - **FSM + NavMesh** tetap menangani patroli (`IdlePatrol`), pencarian (`Search`), LOS, *noise aggro*, dan pathfinding anti-nyangkut.
+   - **Model PPO (`Assets/MLAgents/Models/ZombieTacticalBrain.onnx`, `BehaviorType = InferenceOnly`)** bertindak sebagai *tactical waypoint advisor* berkeputusan diskrit (`0.25s` per keputusan hanya saat tempur aktif) yang diproyeksikan ke titik NavMesh valid via `NavMesh.SamplePosition(..., 2.5f)` dengan fallback berlapis ke FSM.
+2. **Cakupan Arketipe & Toggle Live (`[F1]`):**
+   - **Walker:** Menggunakan ML saat state `Chase` (flanking kiri/kanan agar tidak berbaris lurus ke kerucut Machete, menyebar dari rekan, dan *strafe-evade* dari bidikan Pistol).
+   - **Spitter:** Menggunakan ML saat `Chase` **dan** `SpitterPhase.Recovery` (`0.75x` speed) sehingga aktif melakukan *kiting* menjauhi Machete dan menghindari garis bidik Pistol selama masa *recovery* `3.0s`, serta diberi jeda *kite* hingga `1.8s` jika pemain menyerbu `< 4.5m`.
+   - **Charger:** Sengaja tetap memakai FSM telegraph khusus (`TelegraphTracking -> StepBack -> Charging -> Stunned`) agar serangan garis lurusnya tetap adil dan mudah dibaca pemain.
+   - **Default `ML AI: ON`:** Dapat dinyalakan/dimatikan secara instan melalui tombol **`ML AI: ON / OFF`** di panel `[F1]` Debug Mode, lengkap dengan label taktis cyan `[ML: APPROACH / FLANK_L / FLANK_R / KITE / EVADE]` di atas kepala zombie.
+3. **Ruang Observasi (`10` Vector Observations) & Ruang Aksi (`5` Discrete Actions):**
+   - Observasi (*zero train-serve skew* melalui `ZombieTacticalMLAgent.BuildObservationInput`): `normDistToPlayer` (`/16m`), `playerAimDot`, `playerAimSide`, `playerIsAiming`, `playerWeaponIsPistol`, `archetypeId` (`0.0`/`0.5`/`1.0`), `zombieHealthRatio`, `isInCooldownOrRecovery`, `nearestAllySide` (`6m`), dan `navClearanceBias` (probe `NavMesh.Raycast` kiri/kanan `3.5m`).
+   - Aksi diskrit: `0 = DirectApproach`, `1 = FlankLeft`, `2 = FlankRight`, `3 = RetreatKite`, `4 = StrafeEvade`.
+4. **Pelatihan PPO & Benchmark Kuantitatif (100 Episode Berpasangan):**
+   - Dilatih secara *headless* pada scene simulasi 9 arena paralel / 18 agent dengan variasi halangan koridor & *decoupled aiming* (`Assets/Scenes/MLAgents_ZombieTacticsTraining.unity`, config `MLAgentsConfig/zombie_tactical_ppo.yaml`, `850.000` steps via `mlagents==1.1.0`). Kurva *Mean Reward* meningkat konsisten dari **`-1.044`** (25k steps) $\rightarrow$ **`-0.778`** (200k) $\rightarrow$ **`-0.663`** (400k) $\rightarrow$ **`-0.568`** (600k) $\rightarrow$ **`-0.244`** (725k) $\rightarrow$ puncak **`-0.083`** (850k).
+   - Evaluasi kuantitatif *paired-seed* (`100` episode per mode, `Builds/ZombieTacticsTrainer/ZombieTacticsTrainer.exe --tactics-eval --eval-episodes=100`):
+
+| Metrik Evaluasi (100 Paired Episodes) | Classic FSM (`ML OFF`) | Hybrid ML (`ZombieTacticalBrain.onnx`) | Perubahan |
+| :--- | :---: | :---: | :---: |
+| **Combined Avg Episode Reward** | `0.910` | **`1.794`** | **+97.1%** |
+| **Walker Avg Episode Reward** | `0.402` | **`0.668`** | **+66.2%** |
+| **Spitter Avg Episode Reward** | `1.417` | **`2.920`** | **+106.1%** |
+| **Walker Flanking Melee Hit Rate** | `20.7%` (`169/818`) | **`44.4%`** (`331/746`) | **+23.7 pp (>2.1×)** |
+| **Walker Deaths (100 ep)** | `832` | **`666`** | **-20.0%** |
+| **Spitter Deaths (100 ep)** | `302` | **`188`** | **-37.7%** |
+| **Spitter Safe-Range Ratio (`>= 5.5m`)** | `65.5%` | **`84.1%`** | **+18.6 pp** |
+| **Spitter Avg Distance / Recovery Dist** | `7.08m` / `7.07m` | **`8.81m`** / **`8.44m`** | **+1.73m / +1.37m** |
+| **Pistol Aim-Line Avoidance Rate** | `47.6%` | **`52.3%`** | **+4.7 pp** |
+| **Total Pistol Hits Taken** | `1,141` | **`1,020`** | **-10.6%** |
+| **Total Machete Hits Taken** | `1,690` | **`1,131`** | **-33.1%** |
+
+   - Distribusi aksi model menunjukkan diferensiasi perilaku non-kolaps dan keseimbangan manuver kiri/kanan antar arketipe:
+     - **Walker:** `FLANK_R 57.5% | FLANK_L 22.7% | APPROACH 10.8% | KITE 7.2% | EVADE 1.8%`
+     - **Spitter:** `FLANK_R 36.0% | FLANK_L 27.2% | APPROACH 19.6% | KITE 15.6% | EVADE 1.6%` (laju `KITE` Spitter >2.1× Walker).
+
 ---
 
 ## 5. Diagram Arsitektur Wajib *(Pertemuan 15 — Slide 71)*
@@ -248,15 +283,12 @@ flowchart TB
 ## 7. Pengujian Formal & Hasil Verifikasi *(Slide 56, 70, & 83)*
 
 ### 7.1 Hasil *Automated Tests* (`DeadDepthsAutomatedTests.RunVerification`)
-Eksekusi langsung melalui Unity `6000.6.0f1` CLI batchmode pada `Assets/Scenes/DeadDepths.unity`:
-- **Hasil Verifikasi:** **`TEST SUMMARY: PASSED=251, FAILED=0`** (`EXIT_CODE=0`, `0` compile errors/warnings).
-- **Cakupan Terverifikasi Otomatis (251 asersi):**
-  - Keberadaan seluruh manager, komponen UI (`[NonSerialized]` GUIStyle/Texture2D), dan pengaturan kamera isometrik (`Pitch > 40°`, `Yaw == 45°`).
-  - Multi-seed PCG across 5 level (`clusters=4..6`), Prim's MST corridors, BFS `WorldValidator`, dan `NavMeshPathStatus.PathComplete` dari Start ke Evacuation.
-  - Statistik & skala akurat untuk `Walker`, `Spitter`, `Charger`, pencatatan transisi (`IdlePatrol -> Chase`, `Dead`), batas ring-buffer `10` entri pada `ZombieController.StateChangeLog`, serta `CurrentTargetLabel`.
-  - Mekanik `TakeDamage`, `Heal`, `SuppliesCrate` interaction & distance guard, `MuddyPatch` `0.70x` multiplier & `+Y` normal mesh, God Mode invulnerability + noclip + exit-overlap push-out, punch cleave & wall occlusion, serta `applyRootMotion = false` (0.00000m model drift).
-  - Seluruh material `Yughues` non-default (`M_YFGM_Dry02`, `M_YFGM_SoilMoss`, `M_YFAM_Plywood`, `M_YFAM_GabionWall`, `M_YFAM_Ceiling`), tree 2-submesh, winding segitiga keluar (*outward clockwise*) untuk seluruh mesh `ProceduralGeometry`, `MainRotor` child, `GreenSmokeCanister` URP Transparent `ParticleSystem` (`Shape` scaling), `AudioManager` clips (`Wind` & `FootGrass`), serta `ObstructionFadeController` swap ke URP Transparent (`queue=3000`) & restore `OriginalSharedMaterials` pada tembok 1-slot maupun pohon 2-submesh (sambil mengabaikan `ParticleSystemRenderer`).
-  - Alur `CompleteLevel` $\rightarrow$ `Continue Run` (skor terjaga, sektor naik) vs `RetryRun` (skor reset `0`, sektor `1`), serta matematika 5-metrik `PerformanceEvaluator`.
+Eksekusi langsung melalui Unity `6000.6.0f1` CLI batchmode pada `Assets/Scenes/DeadDepths.unity` dan `Assets/Scenes/MLAgents_MoveToTarget.unity`:
+- **Hasil Verifikasi:** **`TEST SUMMARY: PASSED=289, FAILED=0`** (`EXIT_CODE=0`, `0` compile errors).
+- **Cakupan Terverifikasi Otomatis (289 asersi — 269 asersi lama + 20 asersi Test #31):**
+  - Seluruh sistem inti (PCG, Prim's MST, BFS Validator, NavMesh, 3 Archetype FSM, Dual-Weapon Machete & Pistol, Continuous DDA, URP See-Through, AudioManager, uGUI HUD, & Praktikum 14 `MLAgents_MoveToTarget.unity` Test #30).
+  - **Test #31 (Core Gameplay Hybrid ML Tactical Zombie):** Verifikasi keberadaan & parsing `ZombieTacticalBrain.onnx` (`ModelLoader.Load`), konfigurasi `DeadDepths_Zombie.prefab` (`ZombieTactical`, 10 obs, 5 discrete actions, `InferenceOnly`, `MaxStep=0`), validitas 10 observasi & clamping aksi `0..4`, keamanan `ResolveTacticalDestination` pada NavMesh PCG untuk 5 aksi + guard `NaN/Infinity`, aktivasi ML pada Walker (`Chase`) & Spitter (`Chase` + `Recovery` kecepatan `0.75x`), isolasi `Charger` tetap FSM murni, serta rollback instan saat `GlobalMlTacticsEnabled = false`.
+  - **Standalone Build & Smoke Test:** `Builds/DeadDepths.exe` berhasil dibuild bersih (`Errors: 0`) dan lulus uji *headless smoke test* (`-batchmode -nographics`, Level 1 tergenerasi dengan `9` zombie & `0` runtime exception).
 
 ### 7.2 Hasil 5 Skenario Uji Formal *(Grounded in Code & Verified Status)*
 
@@ -282,7 +314,7 @@ Eksekusi langsung melalui Unity `6000.6.0f1` CLI batchmode pada `Assets/Scenes/D
 ### 8.2 Keterbatasan Jujur (*Known Limitations*)
 1. **`ZombieState.Investigate` sebagai *Reserved / Deferred Enum*:** Enum `ZombieState.Investigate` terdefinisi di `ZombieArchetype.cs`, namun sengaja tidak diimplementasikan karena belum ada sistem propagasi suara (*noise/hearing stimulus*) pada *vertical slice* ini. Zombie bertransisi langsung dari penglihatan (`IdlePatrol -> Chase`) atau kerusakan (`TakeDamage -> Chase`).
 2. **Loadout Senjata Terfokus (*Dual-Weapon* + Quick-Belt):** Sistem persenjataan berfokus pada *Machete* 3-hit slash (max 2 target, stamina) dan *M9 Tactical Pistol* (`15+15` awal + `Pistol Ammo` dari crate + noise aggro `22m`), *Project Zomboid Hold RMB Aim Stance*, *Tap-to-Dodge*, dan *Quick-Belt* (`[1][2][3]`), dilengkapi *Live 3D Main Menu Diorama*, *Pause Menu* (`[ESC]`), dan *Settings Modal*.
-3. **Pengujian Play Mode Interaktif:** Seluruh 251 asersi `DeadDepthsAutomatedTests.RunVerification` diverifikasi secara nyata di Unity batchmode (Edit Mode API, uGUI `DeadDepthsUIRoot`/`GameplayHUDCanvas` hierarchy, & simulasi komponen), sedangkan perilaku frame-by-frame lintas waktu nyata (pergerakan input mouse/keyboard, render visual URP di viewport, audio output speaker) bergantung pada uji Play Mode interaktif oleh pengguna di Editor atau `Builds/DeadDepths.exe`.
+3. **Pengujian Play Mode Interaktif:** Seluruh 289 asersi `DeadDepthsAutomatedTests.RunVerification` diverifikasi secara nyata di Unity batchmode (Edit Mode API, uGUI `DeadDepthsUIRoot`/`GameplayHUDCanvas` hierarchy, `ModelLoader.Load` ONNX, & simulasi komponen), ditambah benchmark headless 100 episode `ZombieTacticsTrainer.exe` (`--tactics-eval`) dan headless smoke test `DeadDepths.exe`, sedangkan kualitas visual/kontrol interaktif manusia (mouse/keyboard, render URP di viewport, audio speaker) bergantung pada uji Play Mode langsung di Editor atau `Builds/DeadDepths.exe`.
 4. **Skala UI Debug `[F1]`:** Antarmuka utama (`MainMenu`, `GameplayHUD`, `PauseMenu`, `Settings`, `CompletionScreen`) menggunakan uGUI responsif `1920×1080` `ScaleWithScreenSize`, sedangkan panel Debug `[F1]` masih menggunakan IMGUI tetap sehingga pada rasio layar sangat sempit teks baris panjang tidak melakukan *auto-scaling* DPI.
 
 ---
@@ -294,10 +326,11 @@ Durasi ideal demonstrasi: **5–7 menit**:
 2. **Inspeksi PCG, DDA & AI Debug Mode `[F1]` (`1:00–2:30`):** Tekan `[F1]` untuk membuka panel debug:
    - Tunjukkan **Minimap Grid PCG** di panel kanan (`Start Cluster`, `Evacuation Cluster`, jalur koridor Prim's MST, `BFS: VALID`, dan rincian **DDA Profile** aktif).
    - Tunjukkan **FOV Vision Cone**, garis **LOS**, **NavMesh Path**, label **`[PATROL DEST]`**, dan target **`Tgt:Patrol`** pada zombie yang sedang berpatroli.
-3. **Demonstrasi 3 Archetype AI & State Change Log (`2:30–4:15`):**
-   - Pancing **Walker** agar masuk `Chase` $\rightarrow$ `Attack`, lalu sembunyi di balik tembok hingga muncul **`[SEARCH TARGET]`** (`Tgt:LKP`), sambil menunjuk **AI State Change Log** yang bertambah di panel kiri.
-   - Tunjukkan **Spitter** menembakkan proyektil hijau ke barikade kayu (`M_YFAM_Plywood`) vs pilar batu (`M_YFAM_GabionWall`).
-   - Tunjukkan **Charger** menampilkan garis merah *telegraph* `3.0s` lalu menabrak tembok hingga *stunned* `5.0s`.
+3. **Demonstrasi 3 Archetype AI, Hybrid ML Tactical Brain (`ML AI: ON vs OFF`) & State Change Log (`2:30–4:15`):**
+   - Tunjukkan tombol **`ML AI: ON (Hybrid PPO: Walker & Spitter)`** di panel `[F1]`. Bawa **Machete** mendekati **Spitter** agar terlihat label cyan **`[ML: KITE]`** (termasuk saat fase *Recovery*, tidak lagi diam mematung).
+   - Swap ke **Pistol (`[Q]`)** dan tahan **`Hold RMB Aim`** ke arah **Walker/Spitter** → tunjukkan label **`[ML: EVADE]`** / **`[ML: FLANK_L/R]`** saat zombie bermanuver menghindari garis bidik & mengepung dari samping.
+   - Klik **`ML AI: OFF`** di `[F1]` untuk membandingkan langsung dengan **FSM klasik** (zombie mengejar lurus & Spitter diam saat Recovery), lalu nyalakan kembali **`ML AI: ON`**.
+   - Tunjukkan **Charger** tetap memakai FSM telegraph merah `3.0s` lalu menabrak tembok hingga *stunned* `5.0s`, serta sembunyi di balik tembok untuk memicu `[SEARCH TARGET]` (`Tgt:LKP`) di **AI State Change Log**.
 4. **Terrain, Crate & URP See-Through (`4:15–5:15`):**
    - Lewati `MuddyPatch` (`0.70x` slow), tahan `[E]` pada `SuppliesCrate` (progress bar + notifikasi item + heal), lalu berjalan ke balik tembok/pohon untuk menunjukkan efek **tembus pandang URP** (`ObstructionFadeController`).
 5. **Evakuasi Helikopter, Scoreboard & DDA Continue Run (`5:15–6:30`):**

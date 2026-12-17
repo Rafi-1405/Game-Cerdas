@@ -41,6 +41,7 @@ namespace DeadDepths.UI
         [NonSerialized] private GUIStyle bodyStyle;
         [NonSerialized] private GUIStyle compactStyle;
         [NonSerialized] private GUIStyle tagStyle;
+        [NonSerialized] private GUIStyle mlTagStyle;
         [NonSerialized] private GUIStyle buttonStyle;
 
         [NonSerialized] private readonly List<ZombieController> cachedZombies = new List<ZombieController>();
@@ -142,6 +143,7 @@ namespace DeadDepths.UI
             bodyStyle = null;
             compactStyle = null;
             tagStyle = null;
+            mlTagStyle = null;
             buttonStyle = null;
         }
 
@@ -301,8 +303,8 @@ namespace DeadDepths.UI
         {
             float panelX = 14f;
             float panelY = 14f;
-            float panelW = 365f;
-            float panelH = showAiPanel ? Mathf.Min(Screen.height - 95f, 540f) : 108f;
+            float panelW = 398f;
+            float panelH = showAiPanel ? Mathf.Min(Screen.height - 95f, 566f) : 136f;
             leftPanelRect = new Rect(panelX, panelY, panelW, panelH);
 
             GUI.DrawTexture(new Rect(panelX - 1, panelY - 1, panelW + 2, panelH + 2), texBorder);
@@ -343,6 +345,20 @@ namespace DeadDepths.UI
                 showAiWorldOverlay = !showAiWorldOverlay;
             if (GUI.Button(new Rect(panelX + 22f + btnW * 2f, y, btnW, 22f), showMapResourcePanel ? "Map/PCG: ON" : "Map/PCG: OFF", buttonStyle))
                 showMapResourcePanel = !showMapResourcePanel;
+            y += 26f;
+
+            // Live ML Tactical Brain Toggle (Walker & Spitter PPO vs Classic FSM)
+            bool mlOn = ZombieTacticalMLAgent.GlobalMlTacticsEnabled;
+            Color prevGuiColor = GUI.color;
+            GUI.color = mlOn ? new Color(0.45f, 0.95f, 1.0f) : new Color(1.0f, 0.72f, 0.55f);
+            string mlBtnLabel = mlOn
+                ? "ML AI: ON  (Hybrid PPO: Walker & Spitter)"
+                : "ML AI: OFF  (Classic FSM Baseline)";
+            if (GUI.Button(new Rect(panelX + 10f, y, panelW - 20f, 23f), mlBtnLabel, buttonStyle))
+            {
+                ZombieTacticalMLAgent.GlobalMlTacticsEnabled = !ZombieTacticalMLAgent.GlobalMlTacticsEnabled;
+            }
+            GUI.color = prevGuiColor;
             y += 28f;
 
             if (!showAiPanel) return;
@@ -393,8 +409,9 @@ namespace DeadDepths.UI
                 if (z.IsDead) continue;
                 float dist = Vector3.Distance(z.transform.position, pPos);
                 string sub = string.IsNullOrEmpty(z.SubPhaseName) ? "" : $"({z.SubPhaseName})";
+                string mlTag = z.IsMlTacticActiveNow ? $" [ML:{z.CurrentMlTacticLabel}]" : "";
                 string los = z.HasLineOfSightToPlayer ? "LOS" : "---";
-                string row = $"#{i + 1:00} [{z.Archetype,-7}] {z.CurrentState}{sub} Tgt:{z.CurrentTargetLabel} {z.CurrentHealth:0}/{z.AiConfig.MaxHealth:0} {dist:0.0}m {los}";
+                string row = $"#{i + 1:00} [{z.Archetype,-7}] {z.CurrentState}{sub}{mlTag} {z.CurrentHealth:0}/{z.AiConfig.MaxHealth:0} {dist:0.0}m {los}";
                 GUI.Label(new Rect(panelX + 10f, y, panelW - 20f, 18f), row, compactStyle);
                 y += 18f;
             }
@@ -576,12 +593,22 @@ namespace DeadDepths.UI
                 Vector3 headScreen = cam.WorldToScreenPoint(zPos + Vector3.up * 2.2f);
                 if (headScreen.z <= 0f) continue;
 
-                // 1. Floating State, Target & HP tag
+                // 1. Floating State, ML Tactic, Target & HP tag
                 float sx = headScreen.x;
                 float sy = Screen.height - headScreen.y;
                 string sub = string.IsNullOrEmpty(z.SubPhaseName) ? "" : $":{z.SubPhaseName}";
                 string tag = $"[{z.Archetype}] {z.CurrentState}{sub} -> {z.CurrentTargetLabel} ({z.CurrentHealth:0}/{z.AiConfig.MaxHealth:0})";
-                GUI.Label(new Rect(sx - 120f, sy - 18f, 240f, 20f), tag, tagStyle);
+                GUI.Label(new Rect(sx - 130f, sy - 18f, 260f, 20f), tag, tagStyle);
+                if (z.IsMlTacticActiveNow)
+                {
+                    GUI.Label(new Rect(sx - 90f, sy - 34f, 180f, 18f), $"[ML: {z.CurrentMlTacticLabel}]", mlTagStyle);
+                }
+                else if (z.IsMlEligibleArchetype && !ZombieTacticalMLAgent.GlobalMlTacticsEnabled &&
+                         (z.CurrentState == ZombieState.Chase ||
+                          (z.Archetype == ZombieArchetype.Spitter && z.CurrentState == ZombieState.Attack && z.SubPhaseName == "Recovery")))
+                {
+                    GUI.Label(new Rect(sx - 80f, sy - 34f, 160f, 18f), "[FSM ONLY]", tagStyle);
+                }
 
                 // 2. Vision Cone (FOV) edges
                 float halfAngle = z.AiConfig.VisionAngle * 0.5f;
@@ -801,6 +828,17 @@ namespace DeadDepths.UI
                     alignment = TextAnchor.MiddleCenter
                 };
                 tagStyle.normal.textColor = new Color(1f, 0.95f, 0.45f);
+            }
+
+            if (mlTagStyle == null)
+            {
+                mlTagStyle = new GUIStyle(GUI.skin.label)
+                {
+                    fontSize = 11,
+                    fontStyle = FontStyle.Bold,
+                    alignment = TextAnchor.MiddleCenter
+                };
+                mlTagStyle.normal.textColor = new Color(0.22f, 0.96f, 1.0f);
             }
 
             if (buttonStyle == null || buttonStyle.normal.background == null)

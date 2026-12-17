@@ -18,6 +18,7 @@ using DeadDepths.MLAgentsLab;
 using DeadDepths.PCG;
 using DeadDepths.Player;
 using DeadDepths.UI;
+using Unity.InferenceEngine;
 using Unity.MLAgents;
 using Unity.MLAgents.Actuators;
 using Unity.MLAgents.Policies;
@@ -2289,6 +2290,201 @@ namespace DeadDepths.Editor
 
                     Assert(minVpX >= 0.05f && maxVpX <= 0.95f && minVpY >= 0.05f && maxVpY <= 0.95f,
                         $"4-Arena camera frames all 4 platforms inside viewport [0.05..0.95] (vpX=[{minVpX:F3},{maxVpX:F3}], vpY=[{minVpY:F3},{maxVpY:F3}])");
+                }
+
+                // 31. Core Gameplay Hybrid ML Tactical Zombie Verification (Walker & Spitter PPO)
+                Assert(File.Exists(ZombieTacticalMLAgent.TacticalModelAssetPath),
+                    $"Trained core gameplay ONNX model exists at {ZombieTacticalMLAgent.TacticalModelAssetPath}");
+                Assert(File.Exists(ZombieTacticsTrainingBuilder.TrainingScenePath),
+                    $"Training simulation scene exists at {ZombieTacticsTrainingBuilder.TrainingScenePath}");
+                Assert(File.Exists("MLAgentsConfig/zombie_tactical_ppo.yaml"),
+                    "PPO training config exists at MLAgentsConfig/zombie_tactical_ppo.yaml");
+
+                var tacticalModelAsset = AssetDatabase.LoadAssetAtPath<ModelAsset>(ZombieTacticalMLAgent.TacticalModelAssetPath);
+                Assert(tacticalModelAsset != null, "ZombieTacticalBrain.onnx loads as Unity.InferenceEngine.ModelAsset");
+                if (tacticalModelAsset != null)
+                {
+                    var loadedRuntimeModel = ModelLoader.Load(tacticalModelAsset);
+                    Assert(loadedRuntimeModel != null, "ModelLoader.Load parses ZombieTacticalBrain.onnx cleanly");
+                }
+
+                var zombiePrefab31 = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefabs/DeadDepths_Zombie.prefab");
+                Assert(zombiePrefab31 != null, "DeadDepths_Zombie.prefab exists for ML tactical check");
+                if (zombiePrefab31 != null)
+                {
+                    var prefabMl = zombiePrefab31.GetComponent<ZombieTacticalMLAgent>();
+                    var prefabBp = zombiePrefab31.GetComponent<BehaviorParameters>();
+                    int[] branchSizes = prefabBp != null ? prefabBp.BrainParameters.ActionSpec.BranchSizes : null;
+
+                    Assert(prefabMl != null && zombiePrefab31.GetComponents<Agent>().Length == 1 && prefabMl.MaxStep == 0,
+                        $"DeadDepths_Zombie.prefab has exactly 1 ZombieTacticalMLAgent with MaxStep=0 (count={zombiePrefab31.GetComponents<Agent>().Length})");
+                    Assert(prefabBp != null &&
+                           prefabBp.BehaviorName == ZombieTacticalMLAgent.TacticalBehaviorName &&
+                           prefabBp.BrainParameters.VectorObservationSize == ZombieTacticalMLAgent.ObservationSize &&
+                           branchSizes != null && branchSizes.Length == 1 && branchSizes[0] == ZombieTacticalMLAgent.DiscreteActionCount &&
+                           prefabBp.BehaviorType == BehaviorType.InferenceOnly &&
+                           prefabBp.Model == tacticalModelAsset,
+                        $"DeadDepths_Zombie.prefab BehaviorParameters match ZombieTactical (obs={prefabBp?.BrainParameters.VectorObservationSize}, discrete={(branchSizes != null && branchSizes.Length > 0 ? branchSizes[0] : -1)}, type={prefabBp?.BehaviorType}, model={prefabBp?.Model != null})");
+                }
+
+                // Re-open main DeadDepths scene for live NavMesh + FSM + Hybrid ML runtime checks
+                var mainScene31 = EditorSceneManager.OpenScene("Assets/Scenes/DeadDepths.unity", OpenSceneMode.Single);
+                Assert(mainScene31.IsValid(), "Re-opened DeadDepths.unity cleanly for Test #31");
+
+                var gm31 = UnityEngine.Object.FindAnyObjectByType<GameManager>();
+                var diff31 = UnityEngine.Object.FindAnyObjectByType<DifficultyController>();
+                var wg31 = UnityEngine.Object.FindAnyObjectByType<WorldGenerator>();
+                Assert(gm31 != null && diff31 != null && wg31 != null, "GameManager, DifficultyController & WorldGenerator present for Test #31");
+                Assert(ZombieTacticalMLAgent.GlobalMlTacticsEnabled, "GlobalMlTacticsEnabled defaults to ON (true)");
+
+                if (gm31 != null && diff31 != null && wg31 != null)
+                {
+                    var profile31 = diff31.UpdateProfile(DifficultyTier.Balanced);
+                    wg31.GenerateWorld(1, profile31);
+                    var player31 = GameObject.FindGameObjectWithTag("Player");
+                    var playerCtrl31 = player31 != null ? player31.GetComponent<DeadDepthsPlayerController>() : null;
+                    var horde31 = GameObject.Find("ZombieHorde");
+                    var zArray31 = horde31 != null ? horde31.GetComponentsInChildren<ZombieController>() : Array.Empty<ZombieController>();
+
+                    Assert(player31 != null && playerCtrl31 != null && zArray31.Length >= 3,
+                        $"Spawned player and >=3 zombies on baked PCG NavMesh (zombies={zArray31.Length})");
+
+                    if (player31 != null && playerCtrl31 != null && zArray31.Length >= 3)
+                    {
+                        var walker31 = zArray31[0];
+                        var spitter31 = zArray31[1];
+                        var charger31 = zArray31[2];
+
+                        walker31.InitializeArchetype(ZombieArchetype.Walker);
+                        spitter31.InitializeArchetype(ZombieArchetype.Spitter);
+                        charger31.InitializeArchetype(ZombieArchetype.Charger);
+
+                        // 31a. Exact 10 finite observations + Discrete 0..4 action mapping + out-of-bounds clamp
+                        var mlW = walker31.TacticalAgent;
+                        var mlS = spitter31.TacticalAgent;
+                        Assert(mlW != null && mlS != null && mlW.HasValidModel && mlS.HasValidModel,
+                            "Runtime Walker & Spitter instances carry ZombieTacticalMLAgent with valid ONNX model");
+
+                        var obsSample = ZombieTacticalMLAgent.BuildObservationInput(
+                            walker31.transform.position,
+                            player31.transform.position,
+                            Vector3.forward,
+                            true,
+                            true,
+                            ZombieArchetype.Walker,
+                            walker31.CurrentHealth,
+                            walker31.AiConfig.MaxHealth,
+                            false,
+                            spitter31.transform.position,
+                            true);
+                        mlW.SetObservationInput(obsSample);
+
+                        var probeSensor31 = new VectorSensor(12);
+                        mlW.CollectObservations(probeSensor31);
+                        var obsField31 = typeof(VectorSensor).GetField("m_Observations", BindingFlags.Instance | BindingFlags.NonPublic);
+                        var obsList31 = obsField31?.GetValue(probeSensor31) as System.Collections.Generic.List<float>;
+                        bool allObsFinite = obsList31 != null && obsList31.Count == ZombieTacticalMLAgent.ObservationSize;
+                        if (allObsFinite)
+                        {
+                            foreach (float v in obsList31)
+                            {
+                                if (float.IsNaN(v) || float.IsInfinity(v)) { allObsFinite = false; break; }
+                            }
+                        }
+                        Assert(allObsFinite,
+                            $"ZombieTacticalMLAgent.CollectObservations emits exact 10 finite floats (count={obsList31?.Count})");
+
+                        string[] expectedLabels = { "APPROACH", "FLANK_L", "FLANK_R", "KITE", "EVADE" };
+                        bool actionLabelsOk = true;
+                        for (int a = 0; a < 5; a++)
+                        {
+                            mlW.OnActionReceived(new ActionBuffers(Array.Empty<float>(), new[] { a }));
+                            if (mlW.CurrentActionShortLabel != expectedLabels[a]) actionLabelsOk = false;
+                        }
+                        // Edge case: out-of-range discrete index safely clamps
+                        mlW.OnActionReceived(new ActionBuffers(Array.Empty<float>(), new[] { 99 }));
+                        if (mlW.CurrentAction != ZombieTacticalAction.StrafeEvade) actionLabelsOk = false;
+                        mlW.OnActionReceived(new ActionBuffers(Array.Empty<float>(), new[] { -5 }));
+                        if (mlW.CurrentAction != ZombieTacticalAction.DirectApproach) actionLabelsOk = false;
+                        bool consumeLifecycleOk = mlW.ConsumeActionUpdated() && !mlW.ConsumeActionUpdated();
+                        Assert(actionLabelsOk && consumeLifecycleOk, "OnActionReceived maps actions 0..4 to expected tactical labels, clamps out-of-range values, and tracks single-consume action updates");
+
+                        // 31b. ResolveTacticalDestination returns valid non-NaN NavMesh points for all 5 actions + NaN guard
+                        bool allWaypointsValid = true;
+                        Vector3 navAnchor = wg31.PlayerSpawnPosition;
+                        for (int a = 0; a < 5; a++)
+                        {
+                            var act = (ZombieTacticalAction)a;
+                            Vector3 dW = ZombieTacticalMLAgent.ResolveTacticalDestination(
+                                walker31.transform.position, navAnchor, Vector3.forward, act, ZombieArchetype.Walker, 0.25f);
+                            Vector3 dS = ZombieTacticalMLAgent.ResolveTacticalDestination(
+                                spitter31.transform.position, navAnchor, Vector3.forward, act, ZombieArchetype.Spitter, -0.25f);
+
+                            bool wOk = !float.IsNaN(dW.x) && !float.IsNaN(dW.y) && !float.IsNaN(dW.z) &&
+                                       NavMesh.SamplePosition(dW, out _, 0.5f, NavMesh.AllAreas);
+                            bool sOk = !float.IsNaN(dS.x) && !float.IsNaN(dS.y) && !float.IsNaN(dS.z) &&
+                                       NavMesh.SamplePosition(dS, out _, 0.5f, NavMesh.AllAreas);
+                            if (!wOk || !sOk) allWaypointsValid = false;
+                        }
+                        Vector3 nanRecovered = ZombieTacticalMLAgent.ResolveTacticalDestination(
+                            walker31.transform.position,
+                            new Vector3(float.NaN, 0f, float.PositiveInfinity),
+                            Vector3.zero,
+                            ZombieTacticalAction.StrafeEvade,
+                            ZombieArchetype.Walker,
+                            0f);
+                        bool nanGuardOk = !float.IsNaN(nanRecovered.x) && !float.IsNaN(nanRecovered.y) && !float.IsNaN(nanRecovered.z);
+                        Assert(allWaypointsValid && nanGuardOk,
+                            "ResolveTacticalDestination yields valid non-NaN NavMesh waypoints for all 5 actions (Walker & Spitter) and handles NaN inputs");
+
+                        // 31c. Archetype scope & Spitter Recovery active kiting vs GlobalMlTacticsEnabled=false FSM rollback
+                        if (NavMesh.SamplePosition(navAnchor + Vector3.forward * 4.0f, out NavMeshHit zHit1, 4.0f, NavMesh.AllAreas))
+                        {
+                            walker31.Agent.Warp(zHit1.position);
+                            spitter31.Agent.Warp(zHit1.position);
+                        }
+
+                        walker31.TransitionToState(ZombieState.Chase, "Test31 Walker Chase");
+                        spitter31.TransitionToState(ZombieState.Chase, "Test31 Spitter Chase");
+                        charger31.TransitionToState(ZombieState.Chase, "Test31 Charger Chase");
+
+                        var updateChaseMethod = typeof(ZombieController).GetMethod("UpdateChase", BindingFlags.Instance | BindingFlags.NonPublic);
+                        var updateSpitterMethod = typeof(ZombieController).GetMethod("UpdateSpitterAttack", BindingFlags.Instance | BindingFlags.NonPublic);
+                        var spitterPhaseField = typeof(ZombieController).GetField("spitterPhase", BindingFlags.Instance | BindingFlags.NonPublic);
+                        var spitterPhaseEnum = typeof(ZombieController).GetNestedType("SpitterPhase", BindingFlags.NonPublic);
+                        var subTimerField31 = typeof(ZombieController).GetField("subPhaseTimer", BindingFlags.Instance | BindingFlags.NonPublic);
+
+                        updateChaseMethod?.Invoke(walker31, null);
+                        Assert(walker31.IsUsingMlTactics && walker31.IsMlTacticActiveNow && walker31.CurrentMlTacticLabel != "FSM",
+                            $"Walker activates ML Tactical Brain in Chase (label={walker31.CurrentMlTacticLabel})");
+                        Assert(!charger31.IsMlEligibleArchetype && !charger31.IsUsingMlTactics && charger31.CurrentMlTacticLabel == "FSM" &&
+                               (charger31.TacticalAgent == null || !charger31.TacticalAgent.enabled),
+                            $"Charger strictly remains FSM-only and unregisters ML agent (label={charger31.CurrentMlTacticLabel}, mlEnabled={charger31.TacticalAgent?.enabled})");
+
+                        // Spitter in Recovery with ML ON: activates ML tactical kiting at 0.75x speed
+                        spitter31.TransitionToState(ZombieState.Attack, "Test31 Spitter Attack");
+                        spitterPhaseField?.SetValue(spitter31, Enum.Parse(spitterPhaseEnum, "Recovery"));
+                        subTimerField31?.SetValue(spitter31, 0.5f);
+                        updateSpitterMethod?.Invoke(spitter31, null);
+                        bool spitterRecMoveOk = spitter31.Agent != null &&
+                                                Mathf.Approximately(spitter31.Agent.speed, spitter31.AiConfig.BaseMoveSpeed * 0.75f) &&
+                                                (!spitter31.Agent.isOnNavMesh || !spitter31.Agent.isStopped);
+                        Assert(spitter31.IsMlTacticActiveNow && spitter31.CurrentMlTacticLabel != "FSM" && spitterRecMoveOk,
+                            $"Spitter actively kites during Recovery when ML ON (speed={spitter31.Agent?.speed:F2}, label={spitter31.CurrentMlTacticLabel})");
+
+                        // Toggle GlobalMlTacticsEnabled = false -> instant clean FSM fallback
+                        ZombieTacticalMLAgent.GlobalMlTacticsEnabled = false;
+                        updateSpitterMethod?.Invoke(spitter31, null);
+                        bool spitterFsmRestoreOk = spitter31.Agent != null &&
+                                                   Mathf.Approximately(spitter31.Agent.speed, spitter31.AiConfig.BaseMoveSpeed) &&
+                                                   (!spitter31.Agent.isOnNavMesh || spitter31.Agent.isStopped);
+                        Assert(!walker31.IsUsingMlTactics && !spitter31.IsUsingMlTactics &&
+                               walker31.CurrentMlTacticLabel == "FSM" && spitter31.CurrentMlTacticLabel == "FSM" &&
+                               spitterFsmRestoreOk,
+                            $"GlobalMlTacticsEnabled=false cleanly restores classic FSM behavior (speed={spitter31.Agent?.speed:F2}, label={spitter31.CurrentMlTacticLabel})");
+
+                        ZombieTacticalMLAgent.GlobalMlTacticsEnabled = true;
+                    }
                 }
 
                 Debug.Log($"\n===========================================");

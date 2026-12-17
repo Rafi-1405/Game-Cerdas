@@ -71,6 +71,45 @@ namespace DeadDepths.AI
         public bool HasPatrolTarget => hasPatrolTarget;
         public bool HasLineOfSightToPlayer { get; private set; }
         public bool IsAimOutlined { get; private set; }
+        public ZombieTacticalMLAgent TacticalAgent => tacticalAgent != null ? tacticalAgent : (tacticalAgent = GetComponent<ZombieTacticalMLAgent>());
+        public bool IsMlEligibleArchetype => archetype == ZombieArchetype.Walker || archetype == ZombieArchetype.Spitter;
+
+        public bool IsUsingMlTactics
+        {
+            get
+            {
+                if (!ZombieTacticalMLAgent.GlobalMlTacticsEnabled) return false;
+                if (!IsMlEligibleArchetype) return false;
+                var ml = TacticalAgent;
+                return ml != null && ml.HasValidModel;
+            }
+        }
+
+        public bool IsMlTacticActiveNow
+        {
+            get
+            {
+                if (!IsUsingMlTactics || IsDead) return false;
+                if (CurrentState == ZombieState.Chase) return true;
+                if (archetype == ZombieArchetype.Spitter &&
+                    CurrentState == ZombieState.Attack &&
+                    spitterPhase == SpitterPhase.Recovery)
+                {
+                    return true;
+                }
+                return false;
+            }
+        }
+
+        public string CurrentMlTacticLabel
+        {
+            get
+            {
+                if (!IsMlTacticActiveNow) return "FSM";
+                var ml = TacticalAgent;
+                return ml != null ? ml.CurrentActionShortLabel : "FSM";
+            }
+        }
 
         public string CurrentTargetLabel
         {
@@ -139,6 +178,7 @@ namespace DeadDepths.AI
         }
 
         private NavMeshAgent agent;
+        private ZombieTacticalMLAgent tacticalAgent;
         private Animator animator;
         private Transform playerTarget;
         private DeadDepthsPlayerController playerController;
@@ -174,6 +214,7 @@ namespace DeadDepths.AI
         private float subPhaseTimer = 0f;
 
         private float corpseTimer = 0f;
+        private float spitterKiteTimer = 0f;
         private float nextPathUpdateTime = 0f;
         private Vector3 lastNavDestination = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
         private bool hasRegisteredEncounter = false;
@@ -195,6 +236,7 @@ namespace DeadDepths.AI
         {
             ApplyFallbackDefaults();
             agent = GetComponent<NavMeshAgent>();
+            tacticalAgent = GetComponent<ZombieTacticalMLAgent>();
             animator = GetComponentInChildren<Animator>();
             EnforceAnimatorNoRootMotion();
             chargerTelegraph = GetComponentInChildren<ChargerTelegraph>();
@@ -273,6 +315,7 @@ namespace DeadDepths.AI
         {
             archetype = arch;
             if (agent == null) agent = GetComponent<NavMeshAgent>();
+            if (tacticalAgent == null) tacticalAgent = GetComponent<ZombieTacticalMLAgent>();
             if (animator == null) animator = GetComponentInChildren<Animator>();
             EnforceAnimatorNoRootMotion();
             if (propBlock == null) propBlock = new MaterialPropertyBlock();
@@ -286,8 +329,14 @@ namespace DeadDepths.AI
             chargerPhase = ChargerPhase.None;
             hasPatrolTarget = false;
             corpseTimer = 0f;
+            spitterKiteTimer = 0f;
             hasRegisteredEncounter = false;
             IsAimOutlined = false;
+            if (tacticalAgent != null)
+            {
+                tacticalAgent.enabled = IsMlEligibleArchetype;
+                tacticalAgent.ResetCombatDecisionState();
+            }
 
             activeZombies.RemoveAll(z => z == null);
             if (!activeZombies.Contains(this))
@@ -550,6 +599,13 @@ namespace DeadDepths.AI
                 {
                     targetSpeed = aiConfig.BaseMoveSpeed * 0.80f;
                 }
+                else if (archetype == ZombieArchetype.Spitter &&
+                         CurrentState == ZombieState.Attack &&
+                         spitterPhase == SpitterPhase.Recovery &&
+                         IsUsingMlTactics)
+                {
+                    targetSpeed = aiConfig.BaseMoveSpeed * 0.75f;
+                }
                 agent.speed = targetSpeed * terrainMultiplier;
             }
 
@@ -735,19 +791,55 @@ namespace DeadDepths.AI
 
             float distToPlayer = Vector3.Distance(transform.position, playerTarget.position);
 
+            bool useMl = IsUsingMlTactics;
+            Vector3 desiredDestination = playerTarget.position;
+            bool forceNavUpdate = false;
+
+            if (useMl && tacticalAgent != null)
+            {
+                bool inCooldown = archetype == ZombieArchetype.Walker && Time.time < nextAttackTime;
+                tacticalAgent.TickCombatDecision(this, playerTarget, playerController, inCooldown, Time.deltaTime);
+                forceNavUpdate = tacticalAgent.ConsumeActionUpdated();
+                Vector3 playerAimDir = playerController != null ? playerController.LastValidAimDir : playerTarget.forward;
+                desiredDestination = tacticalAgent.ResolveTacticalDestination(playerTarget.position, playerAimDir, archetype);
+            }
+
             if (agent != null && agent.enabled && agent.isOnNavMesh)
             {
                 agent.isStopped = false;
-                if (Time.time >= nextPathUpdateTime || (playerTarget.position - lastNavDestination).sqrMagnitude > 0.16f)
+                float destThresholdSqr = useMl ? 0.25f : 0.16f;
+                if (forceNavUpdate || Time.time >= nextPathUpdateTime || (desiredDestination - lastNavDestination).sqrMagnitude > destThresholdSqr)
                 {
-                    agent.SetDestination(playerTarget.position);
-                    lastNavDestination = playerTarget.position;
+                    agent.SetDestination(desiredDestination);
+                    lastNavDestination = desiredDestination;
                     nextPathUpdateTime = Time.time + 0.15f;
                 }
             }
 
             bool hasDirectLOS = HasUnobstructedLineOfSightToPlayer(transform.position + Vector3.up * 1.1f, playerTarget.position + Vector3.up * 1.0f);
             bool canEngage = distToPlayer <= aiConfig.AttackRange && hasDirectLOS;
+
+            // Allow Spitter to kite briefly when player rushes close (< 4.5m) instead of freezing in place
+            if (canEngage && useMl && archetype == ZombieArchetype.Spitter && tacticalAgent != null)
+            {
+                bool awaitingFirstDecision = !tacticalAgent.HasReceivedAction && spitterKiteTimer < 0.20f;
+                bool wantsCloseKite = (tacticalAgent.CurrentAction == ZombieTacticalAction.RetreatKite ||
+                                       tacticalAgent.CurrentAction == ZombieTacticalAction.StrafeEvade) &&
+                                      spitterKiteTimer < 1.8f;
+                if (distToPlayer < 4.5f && (awaitingFirstDecision || wantsCloseKite))
+                {
+                    spitterKiteTimer += Time.deltaTime;
+                    canEngage = false;
+                }
+                else if (distToPlayer >= 4.5f)
+                {
+                    spitterKiteTimer = 0f;
+                }
+            }
+            else if (distToPlayer >= 4.5f)
+            {
+                spitterKiteTimer = 0f;
+            }
 
             if (canEngage)
             {
@@ -941,6 +1033,33 @@ namespace DeadDepths.AI
                     break;
 
                 case SpitterPhase.Recovery:
+                    if (IsUsingMlTactics && tacticalAgent != null)
+                    {
+                        tacticalAgent.TickCombatDecision(this, playerTarget, playerController, true, dt);
+                        bool actionArrived = tacticalAgent.ConsumeActionUpdated();
+                        if (agent != null && agent.enabled)
+                        {
+                            agent.speed = aiConfig.BaseMoveSpeed * 0.75f * terrainMultiplier;
+                            if (agent.isOnNavMesh)
+                            {
+                                agent.isStopped = false;
+                                Vector3 playerAimDir = playerController != null ? playerController.LastValidAimDir : playerTarget.forward;
+                                Vector3 kiteDest = tacticalAgent.ResolveTacticalDestination(playerTarget.position, playerAimDir, archetype);
+                                if (actionArrived || Time.time >= nextPathUpdateTime || (kiteDest - lastNavDestination).sqrMagnitude > 0.25f)
+                                {
+                                    agent.SetDestination(kiteDest);
+                                    lastNavDestination = kiteDest;
+                                    nextPathUpdateTime = Time.time + 0.18f;
+                                }
+                            }
+                        }
+                    }
+                    else if (agent != null && agent.enabled)
+                    {
+                        agent.speed = aiConfig.BaseMoveSpeed * terrainMultiplier;
+                        if (agent.isOnNavMesh) agent.isStopped = true;
+                    }
+
                     if (subPhaseTimer >= aiConfig.SpitterRecoveryDuration)
                     {
                         spitterPhase = SpitterPhase.None;
@@ -1206,7 +1325,12 @@ namespace DeadDepths.AI
             }
             CurrentState = newState;
             stateTimer = 0f;
+            spitterKiteTimer = 0f;
             nextPathUpdateTime = 0f;
+            if (newState == ZombieState.IdlePatrol || newState == ZombieState.Dead)
+            {
+                tacticalAgent?.ResetCombatDecisionState();
+            }
             if (newState == ZombieState.Chase || newState == ZombieState.Attack)
             {
                 RegisterEncounterIfNeeded();
@@ -1361,6 +1485,10 @@ namespace DeadDepths.AI
             {
                 if (agent.isOnNavMesh) agent.isStopped = true;
                 agent.enabled = false;
+            }
+            if (tacticalAgent != null)
+            {
+                tacticalAgent.enabled = false;
             }
 
             if (animator != null) animator.SetBool(HashDead, true);
